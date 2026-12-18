@@ -17,7 +17,7 @@ export function extractModal(root: Element) {
   const pathAttributes = [...svgAttributes, 'd', 'pathLength'];
   const editable = '[contenteditable]:not([contenteditable="false" i])';
   const controls = [
-    'input', 'textarea', 'select', 'button', 'a[href]', 'summary', editable, '[tabindex]',
+    'input', 'textarea', 'select', 'button', 'a[href]', 'summary', editable,
     '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]', '[role="checkbox"]',
     '[role="radio"]', '[role="switch"]', '[role="textbox"]', '[role="combobox"]', '[role="listbox"]',
     '[role="searchbox"]', '[role="slider"]', '[role="spinbutton"]',

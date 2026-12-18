@@ -38,7 +38,6 @@ async function captureLoop(context: BrowserContext) {
       await saveCapture(directory, result);
       const count = result.metadata.elements.length;
       console.log(`Captured 1 container with ${count} ${count === 1 ? 'control' : 'controls'} in ${directory}`);
-      console.log('Review modal.json and modal.html for sensitive content before sharing.');
     } catch (error) {
       console.error('Capture failed:', error instanceof Error ? error.message : error);
     }

@@ -24,13 +24,17 @@ test('captures a selected existing tab and disconnects without closing or replac
     const tabs = owner.pages();
     for (const [i, tab] of tabs.entries()) {
       await tab.setContent(`<title>Tab ${i}</title>
+        <h1 tabindex="0">Workspace ${i}</h1>
         <iframe srcdoc="<div id='dialog'><button>From ${i}</button></div>"></iframe>`);
     }
     const cli = fileURLToPath(new URL('../src/index.ts', import.meta.url));
     const run = promisify(execFile)(process.execPath, [cli, '--connect'], { cwd: dir, timeout: 20_000 });
-    run.child.stdin?.end(`debug ${port}\niframe >> #dialog\n2\n:quit\n`);
+    run.child.stdin?.end(`debug ${port}\nh1\n2\niframe >> #dialog\n2\n:quit\n`);
     const { stdout, stderr } = await run;
     assert.equal(stderr, '');
+    assert.match(stdout, /Captured 1 container with 0 controls/);
+    assert.match(stdout, /Captured 1 container with 1 control in/);
+    assert.doesNotMatch(stdout, /sensitive content before sharing/);
     const selected = stdout.match(/2\. Tab (\d+)/);
     assert.ok(selected, stdout);
     const metadata = JSON.parse(await readFile(join(dir, 'captures', 'modal.json'), 'utf8'));
