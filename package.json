@@ -1,0 +1,23 @@
+{
+  "name": "project-z",
+  "version": "1.0.0",
+  "description": "Capture a manually opened modal from a Playwright browser.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "connect": "node src/index.ts --connect",
+    "build": "tsc",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "playwright": "1.66.0"
+  }
+}
