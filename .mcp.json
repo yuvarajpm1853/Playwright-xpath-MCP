@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "project-z": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["src\\mcp.ts"],
+      "tools": ["*"]
+    }
+  }
+}

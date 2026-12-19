@@ -4,7 +4,7 @@ Capture one heading, form, modal, or other visible element from a live browser. 
 
 This is a manual tool. It does not call an AI service, generate page objects itself, monitor test failures, validate XPath, or edit your automation suite.
 
-[Quick start](#quick-start) · [Commands](#command-reference) · [Browser setup](#browser-setup) · [Scopes](#how-to-write-a-scope) · [Output](#capture-output) · [Configuration](#configuration-reference) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Commands](#command-reference) · [MCP for Copilot](#phase-2a-mcp-for-copilot) · [Browser setup](#browser-setup) · [Scopes](#how-to-write-a-scope) · [Output](#capture-output) · [Configuration](#configuration-reference) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -53,8 +53,9 @@ Run these in PowerShell, **not** at `Scope >`. Choose one start or connection co
 | `npm run connect -- debug edge` | Connect to an existing Edge instance with remote debugging enabled. |
 | `npm run connect -- debug chrome` | Connect to an existing Chrome instance with remote debugging enabled. |
 | `npm run connect -- debug 9222` | Connect to an existing local debugging port. Replace `9222` with your port. |
+| `npm run mcp` | Run the Phase 2A MCP stdio server. Normally Copilot launches it; use this only for MCP debugging. |
 | `npm run build` | Type-check and compile the TypeScript source into `dist/`. |
-| `npm test` | Run the Node test suite, including headless Chromium capture and connection tests. |
+| `npm test` | Run the Node test suite, including headless Chromium capture, browser connection and MCP protocol tests. |
 
 `--` after `npm run connect` passes the remaining arguments to the tool. `npm start` runs TypeScript directly; no build is required. The direct Node equivalents are `node .\src\index.ts` and `node .\src\index.ts --connect`. After a build, you can substitute `.\dist\index.js`.
 
@@ -68,6 +69,37 @@ Run these in PowerShell, **not** at `Scope >`. Choose one start or connection co
 | Any of these prompts | Exit the tool | `:quit` |
 
 At `Connect >`, type `Profile 1` **without** quotes. In PowerShell, use `"Profile 1"`. At `Scope >`, keep the quotes **inside** selectors, such as `[role="dialog"]`. Do not paste `>>` scopes into PowerShell; it interprets `>>` as output redirection.
+
+## Phase 2A: MCP for Copilot
+
+The workspace includes [`.mcp.json`](./.mcp.json), which configures Copilot to start the local TypeScript MCP server over **stdio**. The server uses the official MCP TypeScript SDK and Zod. It writes protocol messages on stdout and sends startup errors to stderr; do not add `console.log` or other stdout logging to the MCP process.
+
+### Enable in VS Code
+
+1. Open the project root (the folder containing `.mcp.json` and `package.json`) in VS Code and make sure `npm ci` has completed.
+2. Select **Copilot** as the chat/session target.
+3. Open **Chat: Open Customizations** → **MCP Servers**. The existing workspace `.mcp.json` does not require enabling the experimental guided setup setting.
+4. Start or restart `project-z` after a configuration change. Review the command before approving it.
+5. In Copilot Chat, ask: **“Use `get_project_status` to check the Project Z MCP connection.”**
+
+The workspace command runs `node src\mcp.ts` from the project root. Do not prefix the argument with `${workspaceFolder}`: [Copilot's portable configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#_environment-variable-references) uses `${NAME}` for environment variables, not VS Code editor variables. For a separate **Copilot Global** registration, use the absolute path to `src\mcp.ts` as a single argument instead.
+
+### Tool available in Phase 2A
+
+| Tool | Inputs | Purpose |
+| --- | --- | --- |
+| `get_project_status` | None | Verify MCP initialization and tool invocation. Reports phase `2A`, current MCP functionality and browser features still pending. |
+
+This is deliberately a connection-check tool. **It does not connect to, control, or inspect a browser.** `npm start` and `npm run connect` remain the separate, manual Phase 1 browser workflows. Browser tools will be added in a later milestone.
+
+`npm run mcp` runs the stdio protocol server directly and waits for an MCP client; it is not an interactive terminal command. For normal use, let VS Code/Copilot start it from `.mcp.json`. Run `npm run build` to compile the entry point to `dist/mcp.js` if you want to configure the compiled server instead.
+
+### MCP implementation files
+
+- [`.mcp.json`](./.mcp.json): workspace-to-Copilot stdio configuration.
+- [`src/mcp.ts`](./src/mcp.ts): MCP stdio entry point. Keep stdout reserved for MCP messages.
+- [`src/mcp-server.ts`](./src/mcp-server.ts): server identity, instructions and `get_project_status`.
+- [`test/mcp.test.ts`](./test/mcp.test.ts): spawns a real stdio client and verifies discovery and invocation.
 
 ## Browser setup
 
@@ -226,7 +258,8 @@ Browser choice, profile or port, tab, and scope are runtime inputs. **No project
 
 | Setting | Current behavior | Source |
 | --- | --- | --- |
-| Runtime and dependencies | Node.js `>=22.18.0`, ESM, Playwright `1.66.0`, TypeScript `7.0.2`. | [package.json](./package.json) |
+| Runtime and dependencies | Node.js `>=22.18.0`, ESM, Playwright `1.66.0`, MCP SDK `1.32.2`, Zod `4.6.7`, TypeScript `7.0.2`. | [package.json](./package.json) |
+| MCP transport | Local stdio server, identity `project-z`, one read-only diagnostic tool, no browser connection or AI API key. | [src/mcp.ts](./src/mcp.ts), [src/mcp-server.ts](./src/mcp-server.ts), [.mcp.json](./.mcp.json) |
 | Browser launch | Chromium, `headless: false`, `viewport: null` (use the window size), new temporary context. | [src/index.ts](./src/index.ts) |
 | Existing tabs | First connected browser context. Skips `chrome:`, `edge:`, `devtools:` and `chrome-extension:` pages. One available tab is selected automatically; multiple tabs prompt by title. | [src/index.ts](./src/index.ts) |
 | Extension | `chrome` or `edge`; optional `Default` or `Profile N` directory. Approval timeout: 120 seconds. No tab grouping or closing shared tabs on disconnect. | [src/connect.ts](./src/connect.ts) |
@@ -240,6 +273,7 @@ Browser choice, profile or port, tab, and scope are runtime inputs. **No project
 
 | Message or symptom | What to check |
 | --- | --- |
+| MCP exits before initialization with `MODULE_NOT_FOUND` | Run `node --test .\test\mcp.test.ts` from the project root. This starts the configured server and calls its status tool. If it passes, restart `project-z` in **MCP: List Servers** and check for an outdated global entry. |
 | Chromium executable missing | Run `npx playwright install chromium` from the project directory. |
 | `Browser session failed` | Check the connection method, profile, browser approval and local debugging settings. Re-run the connection command after correcting them. |
 | Extension not found | Install it in the intended profile. Check the directory name under `edge://version` or `chrome://version`. |
