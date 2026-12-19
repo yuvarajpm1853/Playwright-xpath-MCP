@@ -10,6 +10,17 @@ export async function capture(page: Page, scope: string) {
     throw new Error('Enter a CSS selector for each frame and the modal, e.g. #app >> #profile.');
   }
 
+  const context = await resolveFramePath(page, framePath);
+  const modal = await resolveVisible(context, modalSelector, 'modal');
+  const { html, elements } = await modal.evaluate(extractModal);
+  return { html, metadata: { framePath, modalSelector, elements } };
+}
+
+export async function resolveFramePath(page: Page, framePath: string[]): Promise<Page | FrameLocator> {
+  if (framePath.includes('')) {
+    throw new Error('Enter a CSS selector for each frame; frame paths cannot contain empty selectors.');
+  }
+
   let context: Page | FrameLocator = page;
   for (const selector of framePath) {
     const frame = await resolveVisible(context, selector, 'frame');
@@ -18,10 +29,7 @@ export async function capture(page: Page, scope: string) {
     }
     context = frame.contentFrame();
   }
-
-  const modal = await resolveVisible(context, modalSelector, 'modal');
-  const { html, elements } = await modal.evaluate(extractModal);
-  return { html, metadata: { framePath, modalSelector, elements } };
+  return context;
 }
 
 async function resolveVisible(context: Page | FrameLocator, selector: string, kind: string) {

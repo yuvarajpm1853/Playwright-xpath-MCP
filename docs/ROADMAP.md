@@ -28,8 +28,8 @@ The browser intermediary should inspect only the user-selected tab and explicitl
 | Phase 1 — Manual browser capture | Complete | Interactive browser workflow for scoped HTML and structured control metadata. |
 | Phase 2A — MCP foundation | Complete | Copilot can discover and call the local stdio MCP server. |
 | Phase 2B — Browser and frame discovery | Complete | MCP can connect to an authorized browser, list/select tabs and discover nested frames. |
-| Phase 2C — Scoped DOM inspection | Planned | Return scoped, sanitized HTML and structured controls directly through MCP. |
-| Phase 2D — Locator validation | Planned | Check user-supplied XPath/CSS locators and report actionable, reviewable alternatives. |
+| Phase 2C — Scoped DOM inspection | Complete | Return scoped, sanitized HTML and structured controls directly through MCP. |
+| Phase 2D — Locator validation | Complete | Check user-supplied XPath/CSS locators and support reviewable alternatives. |
 
 These are functional milestones, not assigned semantic version numbers. Decide package/repository versioning separately when preparing a distributable release.
 
@@ -82,7 +82,7 @@ These are functional milestones, not assigned semantic version numbers. Decide p
 - Verify disconnection leaves the owner browser and its tabs open.
 - Reject invalid connection combinations and report disconnected, closed-tab and unavailable-frame states clearly.
 
-### Phase 2C — Scoped DOM inspection (planned)
+### Phase 2C — Scoped DOM inspection (complete)
 
 **Requirements**
 
@@ -93,7 +93,7 @@ These are functional milestones, not assigned semantic version numbers. Decide p
 - Exclude inline styles by default, form values, editable contents, hidden data, scripts, event handlers and URL query/fragment information.
 - Reject page-wide scopes, empty selectors, invalid scopes, no visible match, multiple visible matches and scopes that point to non-frames.
 - Keep the operation read-only and manual. Do not navigate, click, submit forms or create local output files as a side effect.
-- Protect the Copilot context window with an explicit response-size policy. Do not silently truncate HTML; define the size limit and error/reporting behavior before release.
+- Limit the serialized structured result to 65,536 bytes. Reject oversized results with a clear error; never silently truncate HTML.
 
 **Release acceptance**
 
@@ -102,7 +102,11 @@ These are functional milestones, not assigned semantic version numbers. Decide p
 - Manually verify the tool in Copilot using a normal DOM and a nested-iframe screen, and review the returned data for sensitive content.
 - Document the scope argument, result format, response limits and failure cases.
 
-### Phase 2D — Locator validation (planned)
+**Implemented response limit**
+
+- The serialized structured result is limited to 65,536 bytes. Larger results fail with an actionable error; HTML is never silently truncated.
+
+### Phase 2D — Locator validation (complete)
 
 **Requirements**
 
@@ -112,6 +116,7 @@ These are functional milestones, not assigned semantic version numbers. Decide p
 - When a locator is stale or ambiguous, provide evidence-based alternative suggestions from the inspected DOM, preferring stable accessible names, labels and explicit test IDs where suitable.
 - Re-check each proposed alternative for uniqueness and visibility before presenting it as a candidate.
 - Keep all recommendations advisory. Do not change the automation suite or claim a repair succeeded unless the user separately requests and verifies that change.
+- Limit per-element visibility/enabled checks to 100 matches. Above that limit, report the exact total count, explicitly mark those counts unavailable and ask the user to narrow the selector.
 
 **Release acceptance**
 
@@ -119,6 +124,10 @@ These are functional milestones, not assigned semantic version numbers. Decide p
 - Verify locator checks do not click elements, submit forms or mutate page state.
 - Manually validate a known-good and a deliberately stale locator in Copilot, then review the proposed alternative against the live element.
 - Document supported selector syntax, property lookup assumptions, result statuses and the manual review workflow.
+
+**Current implementation boundary**
+
+- `validate_locator` evaluates a literal selector and does not search source files for a property name. Copilot resolves a requested property in workspace code, passes its value for validation, and may derive candidates from `inspect_scoped_dom` results. Candidate locators must be validated before recommendation; the MCP server never changes suite files.
 
 ## Shared release gate
 
@@ -133,5 +142,4 @@ Before calling a milestone complete:
 ## Deferred decisions
 
 - A numeric package/repository version scheme has not been agreed.
-- The Phase 2C maximum MCP response size and its user-facing behavior must be selected before implementation.
 - Any post-Phase-2D automatic workflow, extension packaging or code-editing capability requires a separate scope decision.

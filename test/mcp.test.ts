@@ -25,6 +25,8 @@ test('launches the configured workspace server, discovers and invokes its status
       'list_browser_tabs',
       'select_browser_tab',
       'list_browser_frames',
+      'inspect_scoped_dom',
+      'validate_locator',
       'disconnect_browser',
     ]);
     assert.match(tools[0]?.description ?? '', /does not connect to or inspect a browser/);
@@ -32,15 +34,17 @@ test('launches the configured workspace server, discovers and invokes its status
     const result = await client.callTool({ name: 'get_project_status', arguments: {} });
     assert.equal(result.isError, undefined);
     assert.deepEqual(result.structuredContent, {
-      phase: '2B',
+      phase: '2D',
       status: 'ready',
       implemented: [
         'MCP stdio transport',
         'Existing Chrome and Edge browser connection',
         'Browser tab listing and selection',
         'Nested iframe hierarchy discovery',
+        'Scoped, sanitized DOM inspection',
+        'XPath and CSS locator validation',
       ],
-      pending: ['Scoped DOM inspection', 'Locator validation'],
+      pending: [],
     });
   } finally {
     await client.close();

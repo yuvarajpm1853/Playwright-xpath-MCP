@@ -44,9 +44,21 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
   await second.goto('https://app.example.test/workspace?token=secret#fragment');
   await second.locator('iframe[name="outer"]').evaluate(frame => {
     (frame as HTMLIFrameElement).srcdoc =
-      '<iframe id="inner" name="inner" title="Inner frame" srcdoc="&lt;button&gt;Nested control&lt;/button&gt;"></iframe>';
+      '<iframe id="inner" name="inner" title="Inner frame"></iframe>';
   });
   await second.frameLocator('iframe[name="outer"]').locator('iframe#inner').waitFor();
+  await second.frameLocator('iframe[name="outer"]').locator('iframe#inner').evaluate(frame => {
+    (frame as HTMLIFrameElement).srcdoc = `
+      <div id="dialog" role="dialog" aria-label="Query dialog">
+        <button id="save">Nested control</button><button>Other</button>
+        <button id="hidden" style="display:none">Hidden</button>
+        <button id="disabled" disabled>Disabled</button>
+        <input value="private-value">
+        <script>private-script</script>
+        <svg><path d="M1 1"></path></svg>
+      </div>`;
+  });
+  await second.frameLocator('iframe[name="outer"]').frameLocator('iframe#inner').locator('#dialog').waitFor();
 
   server = createProjectMcpServer();
   client = new Client({ name: 'project-z-mcp-browser-test', version: '1.0.0' });
@@ -61,6 +73,8 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
     'list_browser_tabs',
     'select_browser_tab',
     'list_browser_frames',
+    'inspect_scoped_dom',
+    'validate_locator',
     'disconnect_browser',
   ]);
 
@@ -108,12 +122,109 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
   assert.equal(frames[2]?.element?.attributes.id, 'inner');
   assert.ok(frames.every(frame => !/[?#]/.test(frame.url)));
 
+  const scope = 'iframe[name="outer"] >> iframe#inner >> #dialog';
+  const inspection = await client.callTool({
+    name: 'inspect_scoped_dom',
+    arguments: { scope },
+  });
+  assert.equal(inspection.isError, undefined);
+  const captured = inspection.structuredContent as { scope: string; framePath: string[]; selector: string; html: string; elements: Array<{ tag: string; text?: string }> };
+  assert.equal(captured.scope, scope);
+  assert.deepEqual(captured.framePath, ['iframe[name="outer"]', 'iframe#inner']);
+  assert.equal(captured.selector, '#dialog');
+  assert.deepEqual(captured.elements.map(element => element.tag), ['button', 'button', 'button', 'input']);
+  assert.match(captured.html, /<path d="M1 1"><\/path>/);
+  assert.doesNotMatch(captured.html, /private-value|private-script|style=|<script/);
+
+  const nestedFramePath = ['iframe[name="outer"]', 'iframe#inner'];
+  const validXPath = await client.callTool({
+    name: 'validate_locator',
+    arguments: { selector: '//button[@id="save"]', selectorType: 'xpath', framePath: nestedFramePath },
+  });
+  assert.equal(validXPath.isError, undefined);
+  assert.deepEqual(validXPath.structuredContent, {
+    selector: '//button[@id="save"]',
+    selectorType: 'xpath',
+    framePath: nestedFramePath,
+    status: 'unique',
+    syntaxError: null,
+    matchCount: 1,
+    visibleMatchCount: 1,
+    enabledMatchCount: 1,
+    inspectedMatchCount: 1,
+    message: null,
+  });
+
+  const noMatch = await client.callTool({
+    name: 'validate_locator',
+    arguments: { selector: '.stale', selectorType: 'css', framePath: nestedFramePath },
+  });
+  assert.equal((noMatch.structuredContent as { status: string }).status, 'no_match');
+
+  const ambiguous = await client.callTool({
+    name: 'validate_locator',
+    arguments: { selector: '//button', selectorType: 'xpath', framePath: nestedFramePath },
+  });
+  assert.equal(ambiguous.isError, undefined);
+  assert.deepEqual(
+    (({ status, matchCount, visibleMatchCount, enabledMatchCount }) => ({ status, matchCount, visibleMatchCount, enabledMatchCount }))(ambiguous.structuredContent as {
+      status: string;
+      matchCount: number;
+      visibleMatchCount: number | null;
+      enabledMatchCount: number | null;
+    }),
+    { status: 'multiple', matchCount: 4, visibleMatchCount: 3, enabledMatchCount: 3 },
+  );
+
+  const hidden = await client.callTool({
+    name: 'validate_locator',
+    arguments: { selector: '#hidden', selectorType: 'css', framePath: nestedFramePath },
+  });
+  assert.deepEqual(
+    (({ status, visibleMatchCount, enabledMatchCount }) => ({ status, visibleMatchCount, enabledMatchCount }))(hidden.structuredContent as {
+      status: string;
+      visibleMatchCount: number | null;
+      enabledMatchCount: number | null;
+    }),
+    { status: 'unique', visibleMatchCount: 0, enabledMatchCount: 1 },
+  );
+
+  const disabled = await client.callTool({
+    name: 'validate_locator',
+    arguments: { selector: '#disabled', selectorType: 'css', framePath: nestedFramePath },
+  });
+  assert.deepEqual(
+    (({ status, visibleMatchCount, enabledMatchCount }) => ({ status, visibleMatchCount, enabledMatchCount }))(disabled.structuredContent as {
+      status: string;
+      visibleMatchCount: number | null;
+      enabledMatchCount: number | null;
+    }),
+    { status: 'unique', visibleMatchCount: 1, enabledMatchCount: 0 },
+  );
+
+  for (const [selector, selectorType] of [['button[', 'css'], ['//*[', 'xpath']] as const) {
+    const invalid = await client.callTool({
+      name: 'validate_locator',
+      arguments: { selector, selectorType, framePath: nestedFramePath },
+    });
+    assert.equal(invalid.isError, undefined);
+    assert.equal((invalid.structuredContent as { status: string }).status, 'invalid');
+  }
+
+  await second.setContent(`<div id="large">${'<button>Large result</button>'.repeat(2000)}</div>`);
+  const oversized = await client.callTool({
+    name: 'inspect_scoped_dom',
+    arguments: { scope: '#large' },
+  });
+  assert.equal(oversized.isError, true);
+  assert.match(oversized.content[0]?.type === 'text' ? oversized.content[0].text : '', /above the 65536-byte limit\. Nothing was truncated/);
+
   const disconnected = await client.callTool({ name: 'disconnect_browser', arguments: {} });
   assert.equal(disconnected.isError, undefined);
   browserConnected = false;
   assert.equal((disconnected.structuredContent as { connected: boolean }).connected, false);
   assert.equal(owner.pages().length, 2);
-  assert.equal(await second.title(), 'Target application');
+  assert.equal(second.isClosed(), false);
 });
 
 test('rejects invalid browser connection combinations without attempting to connect', async () => {

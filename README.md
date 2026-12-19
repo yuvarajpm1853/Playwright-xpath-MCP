@@ -1,8 +1,8 @@
-# Project Z: manual DOM capture
+# Project Z: browser automation maintenance
 
-Capture one heading, form, modal, or other visible element from a live browser. You navigate to the right screen and enter a **scope**. Project Z saves filtered HTML and structured control details locally for you to review and share with Copilot.
+Project Z is a Playwright and TypeScript browser-inspection tool with a local MCP server for Copilot. Manually open the application, select a browser tab and scope, then inspect sanitized DOM or validate an XPath/CSS locator. The CLI can also save filtered HTML and structured control details locally.
 
-This is a manual tool. It does not call an AI service, generate page objects itself, monitor test failures, validate XPath, or edit your automation suite.
+Copilot can use the inspected DOM to create POMs and reusable methods, resolve locator properties in your suite and suggest replacements. Workflows are user-initiated: Project Z does not monitor failed tests or automatically edit your automation suite.
 
 [Quick start](#quick-start) · [Commands](#command-reference) · [MCP for Copilot](#phase-2-mcp-for-copilot) · [Release plan](./docs/ROADMAP.md) · [Browser setup](#browser-setup) · [Scopes](#how-to-write-a-scope) · [Output](#capture-output) · [Configuration](#configuration-reference) · [Troubleshooting](#troubleshooting)
 
@@ -109,7 +109,41 @@ Example tool arguments:
 
 Only provide `profile` for extension mode and only provide `port` for debug mode with `browser: "port"`. Refresh the tab list before choosing a 1-based `tabIndex`. The MCP server does not select a tab automatically.
 
-The status tool now reports phase `2B`. Scoped DOM inspection and locator validation are still pending for phases 2C and 2D.
+The status tool reports phase `2D`; browser connection, scoped DOM inspection and locator validation are implemented.
+
+### Phase 2C: scoped DOM inspection
+
+| Tool | Inputs | Purpose |
+| --- | --- | --- |
+| `inspect_scoped_dom` | `scope` | Return sanitized HTML and structured control metadata for one visible, uniquely matched target on the selected tab. Use `>>` between each frame selector and the final target selector. |
+
+This reuses the Phase 1 extractor. It does not write capture files, navigate, click, submit forms or extract a whole page. Form values, editable text, inline styles, active content and URL query/fragment data remain excluded. One serialized result is limited to 65,536 bytes; an oversized result is rejected without truncation, so narrow the scope and retry.
+
+Example:
+
+```text
+iframe[name="planning"] >> [role="dialog"]:has(h2:text-is("Create Query"))
+```
+
+Ask Copilot to connect, list tabs, select the intended tab, then inspect this scope and create a POM using the automation suite's conventions. Review the returned content before using it.
+
+### Phase 2D: XPath and CSS validation
+
+| Tool | Inputs | Purpose |
+| --- | --- | --- |
+| `validate_locator` | `selector`, `selectorType` (`xpath` or `css`), optional `framePath` | Report invalid syntax, no matches, a unique match or multiple matches, plus visible/enabled counts. It does not click or change the page. |
+
+Provide a locator value directly, or ask Copilot to find a property in the automation suite, resolve its XPath/CSS value and validate it. `framePath` is an ordered array of CSS selectors identifying iframe elements; it defaults to the main document. For example:
+
+```json
+{
+  "selector": "//button[@data-testid='save']",
+  "selectorType": "xpath",
+  "framePath": ["iframe[name=\"planning\"]"]
+}
+```
+
+For stale or ambiguous locators, Copilot can inspect a narrow DOM scope, suggest a candidate from the returned attributes/labels and verify that candidate with `validate_locator`. This tool does not read or edit suite files, and no suggestion is applied automatically. If a selector matches more than 100 elements, the total match count is still reported, but visibility/enabled counts are omitted; narrow the selector and retry.
 
 ### Phase 2A: MCP setup and status tool
 
@@ -287,7 +321,7 @@ Browser choice, profile or port, tab, and scope are runtime inputs. **No project
 | Setting | Current behavior | Source |
 | --- | --- | --- |
 | Runtime and dependencies | Node.js `>=22.18.0`, ESM, Playwright `1.66.0`, MCP SDK `1.32.2`, Zod `4.6.7`, TypeScript `7.0.2`. | [package.json](./package.json) |
-| MCP transport | Local stdio server, identity `project-z`, browser/session tools for Phase 2B, no external AI API key. | [src/mcp.ts](./src/mcp.ts), [src/mcp-server.ts](./src/mcp-server.ts), [.mcp.json](./.mcp.json) |
+| MCP transport | Local stdio server, identity `project-z`, browser, scoped inspection and locator-validation tools, no external AI API key. | [src/mcp.ts](./src/mcp.ts), [src/mcp-server.ts](./src/mcp-server.ts), [.mcp.json](./.mcp.json) |
 | Browser launch | Chromium, `headless: false`, `viewport: null` (use the window size), new temporary context. | [src/index.ts](./src/index.ts) |
 | Existing tabs | First connected browser context. Skips `chrome:`, `edge:`, `devtools:` and `chrome-extension:` pages. One available tab is selected automatically; multiple tabs prompt by title. | [src/index.ts](./src/index.ts) |
 | Extension | `chrome` or `edge`; optional `Default` or `Profile N` directory. Approval timeout: 120 seconds. No tab grouping or closing shared tabs on disconnect. | [src/connect.ts](./src/connect.ts) |

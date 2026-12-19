@@ -2,24 +2,38 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Browser, Frame, Page } from 'playwright';
 import { connectBrowser } from './connect.ts';
+import { capture, resolveFramePath } from './capture.ts';
 
 const projectStatus = {
-  phase: '2B',
+  phase: '2D',
   status: 'ready',
   implemented: [
     'MCP stdio transport',
     'Existing Chrome and Edge browser connection',
     'Browser tab listing and selection',
     'Nested iframe hierarchy discovery',
+    'Scoped, sanitized DOM inspection',
+    'XPath and CSS locator validation',
   ],
-  pending: ['Scoped DOM inspection', 'Locator validation'],
+  pending: [],
 } as const;
+
+const MAX_MCP_RESPONSE_BYTES = 64 * 1024;
+const MAX_LOCATOR_STATUS_MATCHES = 100;
 
 const tabSchema = z.object({
   tabIndex: z.number(),
   title: z.string(),
   url: z.string(),
   selected: z.boolean(),
+});
+
+const controlSchema = z.object({
+  tag: z.string(),
+  attributes: z.record(z.string(), z.string()),
+  label: z.string().optional(),
+  text: z.string().optional(),
+  enabled: z.boolean(),
 });
 
 const frameSchema = z.object({
@@ -37,6 +51,20 @@ const frameSchema = z.object({
 });
 
 type BrowserConnector = (args: string[]) => Promise<Browser>;
+
+function ensureResponseFits(result: object, toolName: string) {
+  const bytes = Buffer.byteLength(JSON.stringify(result));
+  if (bytes > MAX_MCP_RESPONSE_BYTES) {
+    throw new Error(
+      `${toolName} result is ${bytes} bytes, above the ${MAX_MCP_RESPONSE_BYTES}-byte limit. Nothing was truncated; narrow the scope and retry.`,
+    );
+  }
+}
+
+function isSelectorSyntaxError(error: unknown): error is Error {
+  return error instanceof Error &&
+    /Unexpected token .* while parsing css selector|not a valid XPath expression|invalid XPath expression|failed to parse (?:css|xpath)/i.test(error.message);
+}
 
 function publicUrl(value: string) {
   try {
@@ -150,7 +178,7 @@ export function createProjectMcpServer(
       version: '1.0.0',
     },
     {
-      instructions: 'Project Z MCP Phase 2B. Connect only to a browser the user authorizes. List tabs, select the intended application tab, then inspect its iframe hierarchy. Scoped DOM inspection and locator validation are not implemented yet.',
+      instructions: 'Project Z MCP Phase 2D. Connect only to a browser the user authorizes. List tabs, select the intended application tab, discover frames, inspect an explicitly scoped DOM, and validate user-supplied XPath or CSS locators. All inspection is read-only; never edit automation files or react automatically to test failures.',
     },
   );
 
@@ -161,7 +189,7 @@ export function createProjectMcpServer(
       description: 'Check the Project Z MCP connection and implemented capabilities. This tool does not connect to or inspect a browser.',
       inputSchema: z.object({}),
       outputSchema: z.object({
-        phase: z.literal('2B'),
+        phase: z.literal('2D'),
         status: z.literal('ready'),
         implemented: z.array(z.string()),
         pending: z.array(z.string()),
@@ -286,6 +314,139 @@ export function createProjectMcpServer(
       if (tabIndex < 1) throw new Error('The selected browser tab is no longer available. Refresh the tab list and select it again.');
       const result = { tabIndex, frames: await discoverFrames(page) };
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: result };
+    },
+  );
+
+  server.registerTool(
+    'inspect_scoped_dom',
+    {
+      title: 'Inspect a scoped DOM element',
+      description: 'Capture filtered HTML and structured control metadata from one visible, uniquely matched element on the selected tab. Use explicit iframe selectors in the scope; this is read-only and writes no files.',
+      inputSchema: z.object({ scope: z.string().trim().min(1).max(4096) }),
+      outputSchema: z.object({
+        tabIndex: z.number(),
+        scope: z.string(),
+        framePath: z.array(z.string()),
+        selector: z.string(),
+        html: z.string(),
+        elements: z.array(controlSchema),
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ scope }) => {
+      const page = requireSelectedPage();
+      const captured = await capture(page, scope);
+      const result = {
+        tabIndex: getPages().indexOf(page) + 1,
+        scope,
+        framePath: captured.metadata.framePath,
+        selector: captured.metadata.modalSelector,
+        html: captured.html,
+        elements: captured.metadata.elements,
+      };
+      if (result.tabIndex < 1) {
+        throw new Error('The selected browser tab is no longer available. Refresh the tab list and select it again.');
+      }
+      ensureResponseFits(result, 'inspect_scoped_dom');
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+        structuredContent: result,
+      };
+    },
+  );
+
+  server.registerTool(
+    'validate_locator',
+    {
+      title: 'Validate an XPath or CSS locator',
+      description: 'Check a literal XPath or CSS locator in the selected tab and optional explicit iframe path. If given a property name, resolve its value in the automation suite first; this tool does not read or edit suite files. It never clicks or changes the page.',
+      inputSchema: z.object({
+        selector: z.string().trim().min(1).max(4096),
+        selectorType: z.enum(['css', 'xpath']),
+        framePath: z.array(z.string().trim().min(1)).default([]),
+      }),
+      outputSchema: z.object({
+        selector: z.string(),
+        selectorType: z.enum(['css', 'xpath']),
+        framePath: z.array(z.string()),
+        status: z.enum(['invalid', 'no_match', 'unique', 'multiple']),
+        syntaxError: z.string().nullable(),
+        matchCount: z.number(),
+        visibleMatchCount: z.number().nullable(),
+        enabledMatchCount: z.number().nullable(),
+        inspectedMatchCount: z.number(),
+        message: z.string().nullable(),
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ selector, selectorType, framePath }) => {
+      const page = requireSelectedPage();
+      const context = await resolveFramePath(page, framePath);
+      const locator = context.locator(`${selectorType}=${selector}`);
+      let matchCount: number;
+      try {
+        matchCount = await locator.count();
+      } catch (error) {
+        if (!isSelectorSyntaxError(error)) throw error;
+        const result = {
+          selector,
+          selectorType,
+          framePath,
+          status: 'invalid' as const,
+          syntaxError: error.message,
+          matchCount: 0,
+          visibleMatchCount: 0,
+          enabledMatchCount: 0,
+          inspectedMatchCount: 0,
+          message: null,
+        };
+        ensureResponseFits(result, 'validate_locator');
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+          structuredContent: result,
+        };
+      }
+
+      const status = matchCount === 0 ? 'no_match' : matchCount === 1 ? 'unique' : 'multiple';
+      let visibleMatchCount: number | null = 0;
+      let enabledMatchCount: number | null = 0;
+      let inspectedMatchCount = 0;
+      let message: string | null = null;
+      if (matchCount > MAX_LOCATOR_STATUS_MATCHES) {
+        visibleMatchCount = null;
+        enabledMatchCount = null;
+        message = `Matched ${matchCount} elements. Visibility and enabled state were not inspected because the ${MAX_LOCATOR_STATUS_MATCHES}-match inspection limit was exceeded; narrow the selector and retry.`;
+      } else {
+        inspectedMatchCount = matchCount;
+        for (let index = 0; index < matchCount; index += 1) {
+          const match = locator.nth(index);
+          if (await match.isVisible()) visibleMatchCount += 1;
+          if (await match.isEnabled()) enabledMatchCount += 1;
+        }
+        if (status === 'no_match') {
+          message = 'No element matched. Inspect the intended container with inspect_scoped_dom before choosing a replacement.';
+        } else if (status === 'multiple') {
+          message = 'The locator is ambiguous. Inspect the intended container and narrow the selector; no match was selected automatically.';
+        }
+      }
+
+      const result = {
+        selector,
+        selectorType,
+        framePath,
+        status,
+        syntaxError: null,
+        matchCount,
+        visibleMatchCount,
+        enabledMatchCount,
+        inspectedMatchCount,
+        message,
+      };
+      ensureResponseFits(result, 'validate_locator');
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+        structuredContent: result,
+      };
     },
   );
 
