@@ -4,7 +4,7 @@ Capture one heading, form, modal, or other visible element from a live browser. 
 
 This is a manual tool. It does not call an AI service, generate page objects itself, monitor test failures, validate XPath, or edit your automation suite.
 
-[Quick start](#quick-start) · [Commands](#command-reference) · [MCP for Copilot](#phase-2a-mcp-for-copilot) · [Browser setup](#browser-setup) · [Scopes](#how-to-write-a-scope) · [Output](#capture-output) · [Configuration](#configuration-reference) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Commands](#command-reference) · [MCP for Copilot](#phase-2-mcp-for-copilot) · [Release plan](./docs/ROADMAP.md) · [Browser setup](#browser-setup) · [Scopes](#how-to-write-a-scope) · [Output](#capture-output) · [Configuration](#configuration-reference) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -53,7 +53,7 @@ Run these in PowerShell, **not** at `Scope >`. Choose one start or connection co
 | `npm run connect -- debug edge` | Connect to an existing Edge instance with remote debugging enabled. |
 | `npm run connect -- debug chrome` | Connect to an existing Chrome instance with remote debugging enabled. |
 | `npm run connect -- debug 9222` | Connect to an existing local debugging port. Replace `9222` with your port. |
-| `npm run mcp` | Run the Phase 2A MCP stdio server. Normally Copilot launches it; use this only for MCP debugging. |
+| `npm run mcp` | Run the Phase 2 MCP stdio server. Normally Copilot launches it; use this only for MCP debugging. |
 | `npm run build` | Type-check and compile the TypeScript source into `dist/`. |
 | `npm test` | Run the Node test suite, including headless Chromium capture, browser connection and MCP protocol tests. |
 
@@ -70,7 +70,7 @@ Run these in PowerShell, **not** at `Scope >`. Choose one start or connection co
 
 At `Connect >`, type `Profile 1` **without** quotes. In PowerShell, use `"Profile 1"`. At `Scope >`, keep the quotes **inside** selectors, such as `[role="dialog"]`. Do not paste `>>` scopes into PowerShell; it interprets `>>` as output redirection.
 
-## Phase 2A: MCP for Copilot
+## Phase 2: MCP for Copilot
 
 The workspace includes [`.mcp.json`](./.mcp.json), which configures Copilot to start the local TypeScript MCP server over **stdio**. The server uses the official MCP TypeScript SDK and Zod. It writes protocol messages on stdout and sends startup errors to stderr; do not add `console.log` or other stdout logging to the MCP process.
 
@@ -84,13 +84,40 @@ The workspace includes [`.mcp.json`](./.mcp.json), which configures Copilot to s
 
 The workspace command runs `node src\mcp.ts` from the project root. Do not prefix the argument with `${workspaceFolder}`: [Copilot's portable configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration#_environment-variable-references) uses `${NAME}` for environment variables, not VS Code editor variables. For a separate **Copilot Global** registration, use the absolute path to `src\mcp.ts` as a single argument instead.
 
-### Tool available in Phase 2A
+### Phase 2B: browser connection, tabs and iframe discovery
+
+The MCP server keeps one authorized browser connection for the lifetime of the MCP process. These tools reuse the Phase 1 Chrome/Edge connection modes; they do not launch a browser, choose a tab automatically, capture page HTML or change application data.
 
 | Tool | Inputs | Purpose |
 | --- | --- | --- |
-| `get_project_status` | None | Verify MCP initialization and tool invocation. Reports phase `2A`, current MCP functionality and browser features still pending. |
+| `connect_browser` | `mode`, `browser`, optional `profile` or `port` | Connect through the Playwright extension (`extension` + `chrome`/`edge`) or authorized local remote debugging (`debug` + `chrome`/`edge`/`port`). |
+| `list_browser_tabs` | None | List application tabs with 1-based indices, titles and URLs without query strings or fragments. |
+| `select_browser_tab` | `tabIndex` | Select the intended tab from the current tab list. Selection is required before frame discovery. |
+| `list_browser_frames` | None | Report the selected page's main frame and nested frames with parent IDs, nesting depth, sibling index, sanitized URL and identifying iframe attributes. |
+| `disconnect_browser` | None | Disconnect Project Z without closing the user's browser or tabs. |
 
-This is deliberately a connection-check tool. **It does not connect to, control, or inspect a browser.** `npm start` and `npm run connect` remain the separate, manual Phase 1 browser workflows. Browser tools will be added in a later milestone.
+Typical manual workflow: connect to an authorized test browser, list tabs, select the application tab, inspect its frame hierarchy, and disconnect when done. Frame identifiers and sibling indices describe the current page; refresh the tab/frame list after navigation or when the page changes. Frame URLs omit query strings and fragments. The iframe attributes are limited to `id`, `name`, `title`, `role` and `data-testid`.
+
+Example tool arguments:
+
+```json
+{"mode":"extension","browser":"edge","profile":"Profile 1"}
+{"mode":"debug","browser":"edge"}
+{"mode":"debug","browser":"port","port":9222}
+{"tabIndex":1}
+```
+
+Only provide `profile` for extension mode and only provide `port` for debug mode with `browser: "port"`. Refresh the tab list before choosing a 1-based `tabIndex`. The MCP server does not select a tab automatically.
+
+The status tool now reports phase `2B`. Scoped DOM inspection and locator validation are still pending for phases 2C and 2D.
+
+### Phase 2A: MCP setup and status tool
+
+| Tool | Inputs | Purpose |
+| --- | --- | --- |
+| `get_project_status` | None | Verify MCP initialization and tool invocation. Reports the current phase, implemented functionality and remaining features. |
+
+`get_project_status` is deliberately a connection-check tool and does not connect to or inspect a browser. Browser inspection is explicit: invoke `connect_browser`, choose a tab with `select_browser_tab`, and request frame discovery yourself. `npm start` and `npm run connect` remain the separate, manual Phase 1 workflows.
 
 `npm run mcp` runs the stdio protocol server directly and waits for an MCP client; it is not an interactive terminal command. For normal use, let VS Code/Copilot start it from `.mcp.json`. Run `npm run build` to compile the entry point to `dist/mcp.js` if you want to configure the compiled server instead.
 
@@ -98,8 +125,9 @@ This is deliberately a connection-check tool. **It does not connect to, control,
 
 - [`.mcp.json`](./.mcp.json): workspace-to-Copilot stdio configuration.
 - [`src/mcp.ts`](./src/mcp.ts): MCP stdio entry point. Keep stdout reserved for MCP messages.
-- [`src/mcp-server.ts`](./src/mcp-server.ts): server identity, instructions and `get_project_status`.
-- [`test/mcp.test.ts`](./test/mcp.test.ts): spawns a real stdio client and verifies discovery and invocation.
+- [`src/mcp-server.ts`](./src/mcp-server.ts): server identity, instructions and Phase 2B tools.
+- [`test/mcp.test.ts`](./test/mcp.test.ts): verifies configured stdio discovery and invocation.
+- [`test/mcp-browser.test.ts`](./test/mcp-browser.test.ts): verifies browser attachment, tab selection, nested frame discovery and safe disconnection.
 
 ## Browser setup
 
@@ -259,7 +287,7 @@ Browser choice, profile or port, tab, and scope are runtime inputs. **No project
 | Setting | Current behavior | Source |
 | --- | --- | --- |
 | Runtime and dependencies | Node.js `>=22.18.0`, ESM, Playwright `1.66.0`, MCP SDK `1.32.2`, Zod `4.6.7`, TypeScript `7.0.2`. | [package.json](./package.json) |
-| MCP transport | Local stdio server, identity `project-z`, one read-only diagnostic tool, no browser connection or AI API key. | [src/mcp.ts](./src/mcp.ts), [src/mcp-server.ts](./src/mcp-server.ts), [.mcp.json](./.mcp.json) |
+| MCP transport | Local stdio server, identity `project-z`, browser/session tools for Phase 2B, no external AI API key. | [src/mcp.ts](./src/mcp.ts), [src/mcp-server.ts](./src/mcp-server.ts), [.mcp.json](./.mcp.json) |
 | Browser launch | Chromium, `headless: false`, `viewport: null` (use the window size), new temporary context. | [src/index.ts](./src/index.ts) |
 | Existing tabs | First connected browser context. Skips `chrome:`, `edge:`, `devtools:` and `chrome-extension:` pages. One available tab is selected automatically; multiple tabs prompt by title. | [src/index.ts](./src/index.ts) |
 | Extension | `chrome` or `edge`; optional `Default` or `Profile N` directory. Approval timeout: 120 seconds. No tab grouping or closing shared tabs on disconnect. | [src/connect.ts](./src/connect.ts) |

@@ -19,16 +19,28 @@ test('launches the configured workspace server, discovers and invokes its status
     assert.equal(client.getServerVersion()?.name, 'project-z');
 
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(tool => tool.name), ['get_project_status']);
-    assert.match(tools[0]?.description ?? '', /does not open or inspect a browser/);
+    assert.deepEqual(tools.map(tool => tool.name), [
+      'get_project_status',
+      'connect_browser',
+      'list_browser_tabs',
+      'select_browser_tab',
+      'list_browser_frames',
+      'disconnect_browser',
+    ]);
+    assert.match(tools[0]?.description ?? '', /does not connect to or inspect a browser/);
 
     const result = await client.callTool({ name: 'get_project_status', arguments: {} });
     assert.equal(result.isError, undefined);
     assert.deepEqual(result.structuredContent, {
-      phase: '2A',
+      phase: '2B',
       status: 'ready',
-      implemented: ['MCP stdio transport', 'Copilot tool discovery and invocation'],
-      pending: ['Browser connection', 'Tab selection', 'Scoped DOM inspection', 'Locator validation'],
+      implemented: [
+        'MCP stdio transport',
+        'Existing Chrome and Edge browser connection',
+        'Browser tab listing and selection',
+        'Nested iframe hierarchy discovery',
+      ],
+      pending: ['Scoped DOM inspection', 'Locator validation'],
     });
   } finally {
     await client.close();

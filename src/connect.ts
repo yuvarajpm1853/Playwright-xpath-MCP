@@ -1,6 +1,9 @@
 import { chromium, type Browser } from 'playwright';
 
-export async function connectBrowser([mode, target, ...rest]: string[]): Promise<Browser> {
+export async function connectBrowser(
+  [mode, target, ...rest]: string[],
+  log: (message: string) => void = console.log,
+): Promise<Browser> {
   const channel = target === 'edge' ? 'msedge' : target === 'chrome' ? 'chrome' : undefined;
   if (mode === 'extension' && channel) {
     const profile = rest.join(' ');
@@ -8,7 +11,7 @@ export async function connectBrowser([mode, target, ...rest]: string[]): Promise
       throw new Error('Use the profile directory name, e.g. Default or Profile 1.');
     }
     const suffix = profile ? `/${encodeURIComponent(profile)}` : '';
-    console.log('Approve Project Z in the Playwright Extension and choose the tab to share.');
+    log('Approve Project Z in the Playwright Extension and choose the tab to share.');
     return chromium.connectOverCDP(`extension://${channel}${suffix}`, {
       noDefaults: true,
       timeout: 120_000,
@@ -22,7 +25,7 @@ export async function connectBrowser([mode, target, ...rest]: string[]): Promise
 
   if (mode === 'debug' && !rest.length && target) {
     if (channel) {
-      console.log(`Enable remote debugging in ${target}://inspect/#remote-debugging and approve the connection.`);
+      log(`Enable remote debugging in ${target}://inspect/#remote-debugging and approve the connection.`);
       return chromium.connectOverCDP(`remote-debugging://${channel}`, {
         noDefaults: true,
         timeout: 120_000,

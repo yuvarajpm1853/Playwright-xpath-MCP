@@ -1,0 +1,137 @@
+# Project Z release plan
+
+This document records the agreed product goals and the requirements for each release milestone. Phase status reflects the current implementation; planned phases are acceptance targets, not claims that the functionality already exists.
+
+## Product goal
+
+Project Z is a user-directed Playwright and TypeScript MCP intermediary for browser automation maintenance. It gives Copilot focused, sanitized information about a manually prepared application screen so the user can:
+
+1. Ask Copilot to create a Page Object Model (POM) and reusable methods for a page, dialog or other selected UI.
+2. Manually check whether an XPath or locator property from an automation suite still matches the live application, then review a suggested replacement if it does not.
+
+The browser intermediary should inspect only the user-selected tab and explicitly scoped content. Copilot can then apply the automation suite's conventions using workspace context.
+
+## Product requirements and non-goals
+
+- **Manual initiation:** users connect, select the tab, choose a scope and request validation themselves. Do not monitor test runs or automatically react to failed test cases.
+- **No automatic test-suite edits:** return findings and suggestions for the user to review. Do not rewrite locator properties, tests or POMs without a separate explicit request and approval.
+- **User-authorized browser access:** use the dedicated browser or an explicitly authorized existing Chrome/Edge session. Never select a tab automatically in MCP workflows or close a user's tabs when disconnecting.
+- **Focused context:** require a specific target and frame path; do not send an entire application document when a scoped element can answer the request.
+- **Privacy by default:** do not return form values, editable text, hidden data, scripts, event handlers, inline styles or query-string/fragment data. Preserve useful structural and accessible attributes, labels, control state and SVG paths. Review captured content before sharing.
+- **No separate AI service requirement:** Copilot consumes MCP results. Do not introduce an external model API key or database unless the product scope changes.
+- **Explicit errors:** distinguish missing, ambiguous, hidden, invalid and disconnected states. Do not silently select the first match, broaden the scope or return success-shaped fallback data.
+
+## Release milestones
+
+| Milestone | Status | Outcome |
+| --- | --- | --- |
+| Phase 1 — Manual browser capture | Complete | Interactive browser workflow for scoped HTML and structured control metadata. |
+| Phase 2A — MCP foundation | Complete | Copilot can discover and call the local stdio MCP server. |
+| Phase 2B — Browser and frame discovery | Complete | MCP can connect to an authorized browser, list/select tabs and discover nested frames. |
+| Phase 2C — Scoped DOM inspection | Planned | Return scoped, sanitized HTML and structured controls directly through MCP. |
+| Phase 2D — Locator validation | Planned | Check user-supplied XPath/CSS locators and report actionable, reviewable alternatives. |
+
+These are functional milestones, not assigned semantic version numbers. Decide package/repository versioning separately when preparing a distributable release.
+
+### Phase 1 — Manual browser capture (complete)
+
+**Requirements**
+
+- Support a dedicated Chromium session and the documented existing Chrome/Edge connection options.
+- Let the user open the application and modal, then enter an explicit CSS scope. Use `>>` to specify each iframe in order.
+- Capture one visible, uniquely matched root and its retained descendants. Never broaden an invalid scope or select the first of multiple matches.
+- Save filtered HTML and structured control metadata as separate local files for user review.
+- Preserve relevant ARIA and testing attributes, captions, live checkbox/radio state, SVG structure and SVG path data.
+- Omit inline styles and sensitive or active content. Do not equate `tabindex` alone with an interactive control.
+
+**Release acceptance**
+
+- Automated browser coverage for the main document, a single iframe, sibling iframes and nested iframes.
+- Tests cover privacy filters, SVG paths, attributes, control classification and clear errors for invalid or ambiguous scopes.
+- Document setup, browser modes, command syntax, scopes, output and troubleshooting.
+
+### Phase 2A — MCP foundation (complete)
+
+**Requirements**
+
+- Provide a standalone MCP stdio server that VS Code/Copilot can start from the workspace configuration.
+- Keep stdout reserved for MCP protocol messages; report startup diagnostics on stderr.
+- Expose a read-only status tool that identifies the active phase and pending capabilities.
+- Keep MCP independent from the interactive terminal workflow and avoid requiring an external AI API key.
+
+**Release acceptance**
+
+- A configuration-driven MCP client test initializes the registered server, lists its tools and invokes the status tool.
+- The tool is actually invoked in the intended Copilot experience before calling the integration verified.
+
+### Phase 2B — Browser and frame discovery (complete)
+
+**Requirements**
+
+- Reuse the Phase 1 Chrome/Edge extension and local remote-debugging connection modes.
+- Keep the authorized browser connection for the MCP process session. Reject a second connection until the first is disconnected.
+- List application tabs with current 1-based indices; omit browser-internal pages and sensitive URL query/fragment components.
+- Require the user to select a tab before frame inspection. Never choose one implicitly.
+- Report the main frame and descendant iframe hierarchy with parent relationships, nesting depth, sibling index and a limited set of identifying iframe attributes.
+- Disconnect Project Z without closing the browser or its tabs.
+- Do not capture page contents or interact with page controls in this phase.
+
+**Release acceptance**
+
+- MCP integration tests cover connection, tab listing and explicit selection, nested and sibling frame relationships, and URL sanitization.
+- Verify disconnection leaves the owner browser and its tabs open.
+- Reject invalid connection combinations and report disconnected, closed-tab and unavailable-frame states clearly.
+
+### Phase 2C — Scoped DOM inspection (planned)
+
+**Requirements**
+
+- Add an MCP operation that accepts an explicit CSS-based scope and uses the selected tab. Follow the established `selector >> iframe >> selector` frame-path model.
+- Reuse Phase 1 scope resolution and extraction rules; do not create a second, inconsistent extractor.
+- Return both filtered HTML and structured metadata in the MCP result so Copilot does not require the user to attach generated files.
+- Support main-document, sibling-iframe and nested-iframe captures; retain stable locator attributes, ARIA metadata, captions, control state and SVG paths.
+- Exclude inline styles by default, form values, editable contents, hidden data, scripts, event handlers and URL query/fragment information.
+- Reject page-wide scopes, empty selectors, invalid scopes, no visible match, multiple visible matches and scopes that point to non-frames.
+- Keep the operation read-only and manual. Do not navigate, click, submit forms or create local output files as a side effect.
+- Protect the Copilot context window with an explicit response-size policy. Do not silently truncate HTML; define the size limit and error/reporting behavior before release.
+
+**Release acceptance**
+
+- MCP-level tests assert the returned HTML and JSON shapes as well as privacy and selector behavior.
+- Re-run the Phase 1 DOM-layout and extraction regression cases through the MCP operation.
+- Manually verify the tool in Copilot using a normal DOM and a nested-iframe screen, and review the returned data for sensitive content.
+- Document the scope argument, result format, response limits and failure cases.
+
+### Phase 2D — Locator validation (planned)
+
+**Requirements**
+
+- Accept a locator supplied directly as XPath or CSS and evaluate it only in the user-selected tab/frame context.
+- Allow the user to provide the automation property name instead of copying its value. Copilot may inspect workspace files to resolve the property, then ask Project Z to validate the resolved locator.
+- Report selector syntax errors distinctly from zero matches. For valid selectors, report match count and whether the match is visible and enabled; distinguish no match, one match and multiple matches.
+- When a locator is stale or ambiguous, provide evidence-based alternative suggestions from the inspected DOM, preferring stable accessible names, labels and explicit test IDs where suitable.
+- Re-check each proposed alternative for uniqueness and visibility before presenting it as a candidate.
+- Keep all recommendations advisory. Do not change the automation suite or claim a repair succeeded unless the user separately requests and verifies that change.
+
+**Release acceptance**
+
+- Tests cover valid XPath and CSS, invalid syntax, zero/one/multiple matches, hidden/disabled matches, stale locators and property-name resolution.
+- Verify locator checks do not click elements, submit forms or mutate page state.
+- Manually validate a known-good and a deliberately stale locator in Copilot, then review the proposed alternative against the live element.
+- Document supported selector syntax, property lookup assumptions, result statuses and the manual review workflow.
+
+## Shared release gate
+
+Before calling a milestone complete:
+
+1. Run `npm run build` and `npm test`; resolve failures caused by the release.
+2. Add focused regression tests for new behavior and retain existing phase tests.
+3. Verify MCP tool discovery and invocation using the actual workspace configuration; distinguish a local protocol test from a live Copilot check.
+4. Confirm the manual, user-directed workflow and privacy requirements remain intact.
+5. Update the README and this roadmap so current behavior, limitations and the next milestone agree.
+
+## Deferred decisions
+
+- A numeric package/repository version scheme has not been agreed.
+- The Phase 2C maximum MCP response size and its user-facing behavior must be selected before implementation.
+- Any post-Phase-2D automatic workflow, extension packaging or code-editing capability requires a separate scope decision.
