@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { errors, type FrameLocator, type Page } from 'playwright';
-import { extractModal } from './extract.ts';
+import { CONTROL_SELECTOR, extractModal } from './extract.ts';
 
 export async function capture(page: Page, scope: string) {
   const framePath = scope.split('>>').map(part => part.trim());
@@ -12,7 +12,7 @@ export async function capture(page: Page, scope: string) {
 
   const context = await resolveFramePath(page, framePath);
   const modal = await resolveVisible(context, modalSelector, 'modal');
-  const { html, elements } = await modal.evaluate(extractModal);
+  const { html, elements } = await modal.evaluate(extractModal, CONTROL_SELECTOR);
   return { html, metadata: { framePath, modalSelector, elements } };
 }
 

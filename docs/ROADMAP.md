@@ -30,6 +30,7 @@ The browser intermediary should inspect only the user-selected tab and explicitl
 | Phase 2B — Browser and frame discovery | Complete | MCP can connect to an authorized browser, list/select tabs and discover nested frames. |
 | Phase 2C — Scoped DOM inspection | Complete | Return scoped, sanitized HTML and structured controls directly through MCP. |
 | Phase 2D — Locator validation | Complete | Check user-supplied XPath/CSS locators and support reviewable alternatives. |
+| Phase 3 — Locator generation | Complete | Generate Playwright/CSS/XPath candidates from scoped controls and validate uniqueness against the live DOM. |
 
 These are functional milestones, not assigned semantic version numbers. Decide package/repository versioning separately when preparing a distributable release.
 
@@ -129,6 +130,29 @@ These are functional milestones, not assigned semantic version numbers. Decide p
 
 - `validate_locator` evaluates a literal selector and does not search source files for a property name. Copilot resolves a requested property in workspace code, passes its value for validation, and may derive candidates from `inspect_scoped_dom` results. Candidate locators must be validated before recommendation; the MCP server never changes suite files.
 
+### Phase 3 — Locator generation (complete)
+
+**Requirements**
+
+- Accept the existing explicit CSS/frame scope and generate candidates for the visible controls within that container, without requiring the user to inspect each control in DevTools.
+- Generate reusable Playwright role/name, label and text expressions, plus CSS and XPath attribute/text candidates where available.
+- Validate each candidate against the live selected frame: report total matches and whether a unique result is the intended control, visible and enabled. Never recommend an ambiguous or wrong-element match as unique.
+- Prefer accessible names and stable testing attributes. Do not generate long class-chain locators.
+- Flag likely dynamic identifiers using explicit heuristics; describe this as a risk signal only because one snapshot cannot prove temporal stability.
+- Return multiple candidates for Copilot to review and incorporate into POM code. Keep the tool read-only: it does not create files or edit the automation suite.
+- Limit the scope to 25 controls and reject results over 65,536 bytes without truncation. Ask for a narrower scope rather than returning a partial candidate set.
+
+**Release acceptance**
+
+- Tests cover role/name, label/text and attribute-based candidates, CSS and XPath generation, dynamic-attribute warnings, uniqueness, correct target identity and explicit limit failures.
+- Verify generation is read-only and remains constrained to the selected tab, frame path and scope.
+- Manually ask Copilot to draft a POM from a live nested-frame screen and verify the resulting locators before saving the file.
+- Document that dynamic-attribute classification is heuristic and that POM/file generation remains the AI's explicitly requested action.
+
+**Current implementation boundary**
+
+- `generate_locators` returns validated locator expressions and candidate metadata; it does not write a POM. Copilot can use the generated results and user-provided repository instructions to draft a POM at the location the user requests. Candidate dynamic-risk labels are heuristic, not evidence from multiple runs.
+
 ## Shared release gate
 
 Before calling a milestone complete:
@@ -142,4 +166,4 @@ Before calling a milestone complete:
 ## Deferred decisions
 
 - A numeric package/repository version scheme has not been agreed.
-- Any post-Phase-2D automatic workflow, extension packaging or code-editing capability requires a separate scope decision.
+- Any post-Phase-3 automatic workflow, extension packaging or code-editing capability requires a separate scope decision.

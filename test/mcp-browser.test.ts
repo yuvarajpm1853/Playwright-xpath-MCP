@@ -50,10 +50,11 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
   await second.frameLocator('iframe[name="outer"]').locator('iframe#inner').evaluate(frame => {
     (frame as HTMLIFrameElement).srcdoc = `
       <div id="dialog" role="dialog" aria-label="Query dialog">
-        <button id="save">Nested control</button><button>Other</button>
+        <button id="save">Nested control</button>
+        <button id="radix-_r_4o_" data-testid="stable-create" aria-label="Create">Create</button>
         <button id="hidden" style="display:none">Hidden</button>
         <button id="disabled" disabled>Disabled</button>
-        <input value="private-value">
+        <input id="18366142865698359844" aria-label="Query Name" value="private-value">
         <script>private-script</script>
         <svg><path d="M1 1"></path></svg>
       </div>`;
@@ -75,6 +76,7 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
     'list_browser_frames',
     'inspect_scoped_dom',
     'validate_locator',
+    'generate_locators',
     'disconnect_browser',
   ]);
 
@@ -202,6 +204,77 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
     { status: 'unique', visibleMatchCount: 1, enabledMatchCount: 0 },
   );
 
+  const generated = await client.callTool({
+    name: 'generate_locators',
+    arguments: { scope },
+  });
+  assert.equal(generated.isError, undefined);
+  const generatedResult = generated.structuredContent as {
+    targetCount: number;
+    dynamicAttributeDetection: string;
+    targets: Array<{
+      name: string | null;
+      role: string | null;
+      attributeRisks: Array<{ attribute: string; reasons: string[] }>;
+      candidates: Array<{
+        type: string;
+        sourceAttribute: string | null;
+        selector: string | null;
+        stability: string;
+        status: string;
+        matchCount: number;
+        matchesTarget: boolean | null;
+      }>;
+    }>;
+  };
+  assert.equal(generatedResult.targetCount, 4);
+  assert.equal(generatedResult.dynamicAttributeDetection, 'heuristic');
+  const createTarget = generatedResult.targets.find(target => target.name === 'Create');
+  assert.ok(createTarget);
+  assert.equal(createTarget.role, 'button');
+  assert.ok(createTarget.attributeRisks.some(risk =>
+    risk.attribute === 'id' && risk.reasons.some(reason => /framework-generated/i.test(reason)),
+  ));
+  const roleCandidate = createTarget.candidates.find(candidate =>
+    candidate.type === 'playwright' && candidate.sourceAttribute === 'accessible-name',
+  );
+  assert.deepEqual(
+    (({ status, matchCount, matchesTarget }) => ({ status, matchCount, matchesTarget }))(roleCandidate!),
+    { status: 'unique', matchCount: 1, matchesTarget: true },
+  );
+  const testIdCandidate = createTarget.candidates.find(candidate =>
+    candidate.type === 'css' && candidate.sourceAttribute === 'data-testid',
+  );
+  assert.deepEqual(
+    (({ selector, stability, status, matchCount, matchesTarget }) =>
+      ({ selector, stability, status, matchCount, matchesTarget }))(testIdCandidate!),
+    {
+      selector: '[data-testid="stable-create"]',
+      stability: 'preferred',
+      status: 'unique',
+      matchCount: 1,
+      matchesTarget: true,
+    },
+  );
+  const textXPathCandidate = createTarget.candidates.find(candidate =>
+    candidate.type === 'xpath' && candidate.sourceAttribute === 'text',
+  );
+  assert.equal(textXPathCandidate?.status, 'unique');
+  assert.equal(textXPathCandidate?.matchesTarget, true);
+  const dynamicIdCandidate = createTarget.candidates.find(candidate =>
+    candidate.type === 'xpath' && candidate.sourceAttribute === 'id',
+  );
+  assert.equal(dynamicIdCandidate?.stability, 'review');
+  assert.equal(dynamicIdCandidate?.status, 'unique');
+  const queryName = generatedResult.targets.find(target => target.name === 'Query Name');
+  assert.ok(queryName?.candidates.some(candidate =>
+    candidate.type === 'playwright' && candidate.sourceAttribute === 'label' &&
+    candidate.status === 'unique' && candidate.matchesTarget === true,
+  ));
+  assert.deepEqual(queryName?.attributeRisks.find(risk => risk.attribute === 'id')?.reasons, [
+    'Opaque long numeric value may be generated or data-specific.',
+  ]);
+
   for (const [selector, selectorType] of [['button[', 'css'], ['//*[', 'xpath']] as const) {
     const invalid = await client.callTool({
       name: 'validate_locator',
@@ -210,6 +283,14 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
     assert.equal(invalid.isError, undefined);
     assert.equal((invalid.structuredContent as { status: string }).status, 'invalid');
   }
+
+  await second.setContent(`<div id="many-controls">${'<button>Action</button>'.repeat(26)}</div>`);
+  const tooManyControls = await client.callTool({
+    name: 'generate_locators',
+    arguments: { scope: '#many-controls' },
+  });
+  assert.equal(tooManyControls.isError, true);
+  assert.match(tooManyControls.content[0]?.type === 'text' ? tooManyControls.content[0].text : '', /above the 25-control generation limit/);
 
   await second.setContent(`<div id="large">${'<button>Large result</button>'.repeat(2000)}</div>`);
   const oversized = await client.callTool({

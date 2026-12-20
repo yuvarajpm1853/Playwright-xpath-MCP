@@ -4,7 +4,7 @@ Project Z is a Playwright and TypeScript browser-inspection tool with a local MC
 
 Copilot can use the inspected DOM to create POMs and reusable methods, resolve locator properties in your suite and suggest replacements. Workflows are user-initiated: Project Z does not monitor failed tests or automatically edit your automation suite.
 
-[Quick start](#quick-start) · [Commands](#command-reference) · [MCP for Copilot](#phase-2-mcp-for-copilot) · [Release plan](./docs/ROADMAP.md) · [Browser setup](#browser-setup) · [Scopes](#how-to-write-a-scope) · [Output](#capture-output) · [Configuration](#configuration-reference) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Commands](#command-reference) · [MCP for Copilot](#phase-2-mcp-for-copilot) · [Tool reference](./docs/TOOLS.md) · [Release plan](./docs/ROADMAP.md) · [Browser setup](#browser-setup) · [Scopes](#how-to-write-a-scope) · [Output](#capture-output) · [Configuration](#configuration-reference) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -109,7 +109,7 @@ Example tool arguments:
 
 Only provide `profile` for extension mode and only provide `port` for debug mode with `browser: "port"`. Refresh the tab list before choosing a 1-based `tabIndex`. The MCP server does not select a tab automatically.
 
-The status tool reports phase `2D`; browser connection, scoped DOM inspection and locator validation are implemented.
+The status tool reports phase `3`; browser connection, scoped DOM inspection, locator validation and candidate generation are implemented.
 
 ### Phase 2C: scoped DOM inspection
 
@@ -145,6 +145,22 @@ Provide a locator value directly, or ask Copilot to find a property in the autom
 
 For stale or ambiguous locators, Copilot can inspect a narrow DOM scope, suggest a candidate from the returned attributes/labels and verify that candidate with `validate_locator`. This tool does not read or edit suite files, and no suggestion is applied automatically. If a selector matches more than 100 elements, the total match count is still reported, but visibility/enabled counts are omitted; narrow the selector and retry.
 
+### Phase 3: generate and validate locator candidates
+
+| Tool | Inputs | Purpose |
+| --- | --- | --- |
+| `generate_locators` | `scope` | Generate Playwright role/label/text expressions plus CSS and XPath attribute/text candidates for visible controls in the scoped container. Validate each candidate's uniqueness and whether it resolves to the intended control. |
+
+Use the same explicit frame scope as `inspect_scoped_dom`. For each control, results include locator candidates, match counts, whether a unique match is the intended control, visible/enabled state, and attribute-risk notes. Prefer candidates with `status: "unique"`, `matchesTarget: true`, `visible: true`, and `stability: "preferred"`. The generated Playwright expressions are relative to a POM `scope` locator for the selected container.
+
+The tool is read-only and does not create POM files or edit the suite; ask Copilot to use the verified expressions when drafting your POM. It inspects at most 25 controls in a scope and, like other structured tools, rejects results larger than 65,536 bytes rather than truncating them.
+
+Dynamic-attribute detection is heuristic: patterns such as framework-generated IDs, long opaque identifiers and hashes are flagged for review. A single DOM snapshot cannot prove whether an attribute changes between runs; a warning is not proof of instability, and an unflagged attribute is not a guarantee of stability. Avoid generated class chains; stable test IDs, accessible roles/names and labels are preferred when unique.
+
+Example prompt:
+
+> Use Project Z to connect to my browser and select the tab I name. Generate locators for `iframe[data-testid="iframe-page-planning"] >> [role="dialog"]:has(h2:text-is("Create Query"))`. For the POM, use only candidates that uniquely match the intended visible control, prefer accessible role/name or test attributes, and avoid attributes flagged for dynamic risk. Draft the POM in `C:\Temp\CreateQueryModal.page.ts`; do not edit the repository.
+
 ### Phase 2A: MCP setup and status tool
 
 | Tool | Inputs | Purpose |
@@ -159,7 +175,8 @@ For stale or ambiguous locators, Copilot can inspect a narrow DOM scope, suggest
 
 - [`.mcp.json`](./.mcp.json): workspace-to-Copilot stdio configuration.
 - [`src/mcp.ts`](./src/mcp.ts): MCP stdio entry point. Keep stdout reserved for MCP messages.
-- [`src/mcp-server.ts`](./src/mcp-server.ts): server identity, instructions and Phase 2B tools.
+- [`src/mcp-server.ts`](./src/mcp-server.ts): server identity, instructions and MCP tools.
+- [`src/locator-generator.ts`](./src/locator-generator.ts): candidate generation and heuristic attribute-risk detection.
 - [`test/mcp.test.ts`](./test/mcp.test.ts): verifies configured stdio discovery and invocation.
 - [`test/mcp-browser.test.ts`](./test/mcp-browser.test.ts): verifies browser attachment, tab selection, nested frame discovery and safe disconnection.
 

@@ -1,5 +1,12 @@
 // Playwright runs this function in the selected frame. Only the filtered copy leaves the browser.
-export function extractModal(root: Element) {
+export const CONTROL_SELECTOR = [
+  'input', 'textarea', 'select', 'button', 'a[href]', 'summary', '[contenteditable]:not([contenteditable="false" i])',
+  '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]', '[role="checkbox"]',
+  '[role="radio"]', '[role="switch"]', '[role="textbox"]', '[role="combobox"]', '[role="listbox"]',
+  '[role="searchbox"]', '[role="slider"]', '[role="spinbutton"]',
+].join(',');
+
+export function extractModal(root: Element, controls: string) {
   if (root.matches('html, body')) {
     throw new Error('Select a modal or container, not the whole document.');
   }
@@ -16,12 +23,6 @@ export function extractModal(root: Element) {
   ];
   const pathAttributes = [...svgAttributes, 'd', 'pathLength'];
   const editable = '[contenteditable]:not([contenteditable="false" i])';
-  const controls = [
-    'input', 'textarea', 'select', 'button', 'a[href]', 'summary', editable,
-    '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]', '[role="checkbox"]',
-    '[role="radio"]', '[role="switch"]', '[role="textbox"]', '[role="combobox"]', '[role="listbox"]',
-    '[role="searchbox"]', '[role="slider"]', '[role="spinbutton"]',
-  ].join(',');
   const captions = [
     'label', 'legend', 'button', 'a', 'summary', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'th',
     '[role="heading"]', '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]',

@@ -1,11 +1,13 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type { Browser, Frame, Page } from 'playwright';
+import type { Browser, Frame, Locator, Page } from 'playwright';
 import { connectBrowser } from './connect.ts';
 import { capture, resolveFramePath } from './capture.ts';
+import { CONTROL_SELECTOR } from './extract.ts';
+import { generateLocatorCandidates } from './locator-generator.ts';
 
 const projectStatus = {
-  phase: '2D',
+  phase: '3',
   status: 'ready',
   implemented: [
     'MCP stdio transport',
@@ -14,12 +16,15 @@ const projectStatus = {
     'Nested iframe hierarchy discovery',
     'Scoped, sanitized DOM inspection',
     'XPath and CSS locator validation',
+    'Playwright, CSS and XPath locator candidate generation',
+    'Candidate uniqueness checks and heuristic dynamic-attribute warnings',
   ],
   pending: [],
 } as const;
 
 const MAX_MCP_RESPONSE_BYTES = 64 * 1024;
 const MAX_LOCATOR_STATUS_MATCHES = 100;
+const MAX_LOCATOR_GENERATION_CONTROLS = 25;
 
 const tabSchema = z.object({
   tabIndex: z.number(),
@@ -48,6 +53,35 @@ const frameSchema = z.object({
     attributes: z.record(z.string(), z.string()),
     suggestedSelector: z.string().nullable(),
   }).nullable(),
+});
+
+const generatedCandidateSchema = z.object({
+  type: z.enum(['playwright', 'css', 'xpath']),
+  expression: z.string(),
+  selector: z.string().nullable(),
+  sourceAttribute: z.string().nullable(),
+  stability: z.enum(['preferred', 'review']),
+  riskReasons: z.array(z.string()),
+  status: z.enum(['invalid', 'no_match', 'unique', 'multiple', 'matches_other_element']),
+  matchCount: z.number(),
+  matchesTarget: z.boolean().nullable(),
+  visible: z.boolean().nullable(),
+  enabled: z.boolean().nullable(),
+});
+
+const generatedTargetSchema = z.object({
+  index: z.number(),
+  tag: z.string(),
+  role: z.string().nullable(),
+  name: z.string().nullable(),
+  enabled: z.boolean(),
+  attributes: z.record(z.string(), z.string()),
+  attributeRisks: z.array(z.object({
+    attribute: z.string(),
+    value: z.string(),
+    reasons: z.array(z.string()),
+  })),
+  candidates: z.array(generatedCandidateSchema),
 });
 
 type BrowserConnector = (args: string[]) => Promise<Browser>;
@@ -178,7 +212,7 @@ export function createProjectMcpServer(
       version: '1.0.0',
     },
     {
-      instructions: 'Project Z MCP Phase 2D. Connect only to a browser the user authorizes. List tabs, select the intended application tab, discover frames, inspect an explicitly scoped DOM, and validate user-supplied XPath or CSS locators. All inspection is read-only; never edit automation files or react automatically to test failures.',
+      instructions: 'Project Z MCP Phase 3. Connect only to a browser the user authorizes. List tabs, select the intended application tab, discover frames, inspect an explicitly scoped DOM, generate and uniqueness-check locator candidates, and validate user-supplied XPath or CSS locators. All inspection is read-only; never edit automation files or react automatically to test failures.',
     },
   );
 
@@ -189,7 +223,7 @@ export function createProjectMcpServer(
       description: 'Check the Project Z MCP connection and implemented capabilities. This tool does not connect to or inspect a browser.',
       inputSchema: z.object({}),
       outputSchema: z.object({
-        phase: z.literal('2D'),
+        phase: z.literal('3'),
         status: z.literal('ready'),
         implemented: z.array(z.string()),
         pending: z.array(z.string()),
@@ -443,6 +477,139 @@ export function createProjectMcpServer(
         message,
       };
       ensureResponseFits(result, 'validate_locator');
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+        structuredContent: result,
+      };
+    },
+  );
+
+  server.registerTool(
+    'generate_locators',
+    {
+      title: 'Generate locator candidates',
+      description: 'Generate Playwright, CSS and XPath locator candidates for visible controls inside one explicit scope, then verify each candidate is unique and points to its intended control. Dynamic-attribute detection is heuristic only. This is read-only and writes no files.',
+      inputSchema: z.object({ scope: z.string().trim().min(1).max(4096) }),
+      outputSchema: z.object({
+        tabIndex: z.number(),
+        scope: z.string(),
+        framePath: z.array(z.string()),
+        targetCount: z.number(),
+        dynamicAttributeDetection: z.literal('heuristic'),
+        targets: z.array(generatedTargetSchema),
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ scope }) => {
+      const page = requireSelectedPage();
+      const captured = await capture(page, scope);
+      if (captured.metadata.elements.length > MAX_LOCATOR_GENERATION_CONTROLS) {
+        throw new Error(
+          `The scope contains ${captured.metadata.elements.length} controls, above the ${MAX_LOCATOR_GENERATION_CONTROLS}-control generation limit. Narrow the scope and retry.`,
+        );
+      }
+
+      const context = await resolveFramePath(page, captured.metadata.framePath);
+      const root = context.locator(`css=${captured.metadata.modalSelector}`).filter({ visible: true });
+      const rootIsControl = await root.evaluate((element, selector) => element.matches(selector), CONTROL_SELECTOR);
+      const controlLocators: Locator[] = rootIsControl ? [root] : [];
+      controlLocators.push(...await root.locator(CONTROL_SELECTOR).filter({ visible: true }).all());
+      if (controlLocators.length !== captured.metadata.elements.length) {
+        throw new Error('The scoped DOM changed during locator generation. Inspect it again and retry.');
+      }
+
+      const targets = [];
+      for (const [index, control] of captured.metadata.elements.entries()) {
+        const targetLocator = controlLocators[index];
+        if (!targetLocator) {
+          throw new Error('The scoped DOM changed during locator generation. Inspect it again and retry.');
+        }
+        const targetHandle = await targetLocator.elementHandle();
+        if (!targetHandle) {
+          throw new Error('A scoped control disappeared during locator generation. Inspect it again and retry.');
+        }
+
+        try {
+          const generated = generateLocatorCandidates(control);
+          const candidates = [];
+          for (const candidate of generated.candidates) {
+            let locator: Locator;
+            if (candidate.strategy === 'role' && candidate.role && candidate.name) {
+              locator = root.getByRole(candidate.role, {
+                name: candidate.name,
+                exact: true,
+              });
+            } else if (candidate.strategy === 'label' && candidate.name) {
+              locator = root.getByLabel(candidate.name, { exact: true });
+            } else if (candidate.strategy === 'text' && candidate.name) {
+              locator = root.getByText(candidate.name, { exact: true });
+            } else if ((candidate.type === 'css' || candidate.type === 'xpath') && candidate.selector) {
+              locator = root.locator(`${candidate.type}=${candidate.selector}`);
+            } else {
+              throw new Error(`Unsupported generated locator strategy: ${candidate.strategy}.`);
+            }
+
+            const matchCount = await locator.count();
+            let status: z.infer<typeof generatedCandidateSchema>['status'];
+            let matchesTarget: boolean | null = null;
+            let visible: boolean | null = null;
+            let enabled: boolean | null = null;
+            if (matchCount === 0) {
+              status = 'no_match';
+            } else if (matchCount > 1) {
+              status = 'multiple';
+            } else {
+              matchesTarget = await locator.evaluateAll(
+                (matches, target) => matches.length === 1 && matches[0] === target,
+                targetHandle,
+              );
+              status = matchesTarget ? 'unique' : 'matches_other_element';
+              visible = await locator.isVisible();
+              enabled = await locator.isEnabled();
+            }
+            candidates.push({
+              type: candidate.type,
+              expression: candidate.expression,
+              selector: candidate.selector,
+              sourceAttribute: candidate.sourceAttribute,
+              stability: candidate.stability,
+              riskReasons: candidate.riskReasons,
+              status,
+              matchCount,
+              matchesTarget,
+              visible,
+              enabled,
+            });
+          }
+
+          targets.push({
+            index: index + 1,
+            tag: control.tag,
+            role: generated.role,
+            name: control.label ?? control.text ?? null,
+            enabled: control.enabled,
+            attributes: control.attributes,
+            attributeRisks: generated.attributeRisks,
+            candidates,
+          });
+        } finally {
+          await targetHandle.dispose();
+        }
+      }
+
+      const tabIndex = getPages().indexOf(page) + 1;
+      if (tabIndex < 1) {
+        throw new Error('The selected browser tab is no longer available. Refresh the tab list and select it again.');
+      }
+      const result = {
+        tabIndex,
+        scope,
+        framePath: captured.metadata.framePath,
+        targetCount: targets.length,
+        dynamicAttributeDetection: 'heuristic' as const,
+        targets,
+      };
+      ensureResponseFits(result, 'generate_locators');
       return {
         content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
         structuredContent: result,

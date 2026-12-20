@@ -27,6 +27,7 @@ test('launches the configured workspace server, discovers and invokes its status
       'list_browser_frames',
       'inspect_scoped_dom',
       'validate_locator',
+      'generate_locators',
       'disconnect_browser',
     ]);
     assert.match(tools[0]?.description ?? '', /does not connect to or inspect a browser/);
@@ -34,7 +35,7 @@ test('launches the configured workspace server, discovers and invokes its status
     const result = await client.callTool({ name: 'get_project_status', arguments: {} });
     assert.equal(result.isError, undefined);
     assert.deepEqual(result.structuredContent, {
-      phase: '2D',
+      phase: '3',
       status: 'ready',
       implemented: [
         'MCP stdio transport',
@@ -43,6 +44,8 @@ test('launches the configured workspace server, discovers and invokes its status
         'Nested iframe hierarchy discovery',
         'Scoped, sanitized DOM inspection',
         'XPath and CSS locator validation',
+        'Playwright, CSS and XPath locator candidate generation',
+        'Candidate uniqueness checks and heuristic dynamic-attribute warnings',
       ],
       pending: [],
     });
