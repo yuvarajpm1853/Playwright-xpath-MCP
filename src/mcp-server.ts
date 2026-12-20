@@ -1,13 +1,12 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type { Browser, Frame, Locator, Page } from 'playwright';
+import type { Browser, Frame, Page } from 'playwright';
 import { connectBrowser } from './connect.ts';
 import { capture, resolveFramePath } from './capture.ts';
-import { CONTROL_SELECTOR } from './extract.ts';
-import { generateLocatorCandidates } from './locator-generator.ts';
+import { checkLocator, generateLocators, suggestLocatorRepair } from './locator-checks.ts';
 
 const projectStatus = {
-  phase: '3',
+  phase: '4',
   status: 'ready',
   implemented: [
     'MCP stdio transport',
@@ -18,13 +17,29 @@ const projectStatus = {
     'XPath and CSS locator validation',
     'Playwright, CSS and XPath locator candidate generation',
     'Candidate uniqueness checks and heuristic dynamic-attribute warnings',
+    'XPath-first POM recommendations and opt-in Playwright built-in locators',
+    'Scoped locator diagnosis and read-only repair suggestions',
   ],
   pending: [],
 } as const;
 
 const MAX_MCP_RESPONSE_BYTES = 64 * 1024;
-const MAX_LOCATOR_STATUS_MATCHES = 100;
-const MAX_LOCATOR_GENERATION_CONTROLS = 25;
+
+const selectorInput = z.string().trim().min(1).max(4096);
+const selectorType = z.enum(['css', 'xpath']);
+const locatorStyle = z.enum(['xpath', 'playwright']).default('xpath')
+  .describe('Use xpath by default, even for a Playwright POM. Choose playwright only if the user requests built-in locators.');
+const locatorCheckSchema = z.object({
+  selector: z.string(),
+  selectorType,
+  status: z.enum(['invalid', 'no_match', 'unique', 'multiple']),
+  syntaxError: z.string().nullable(),
+  matchCount: z.number(),
+  visibleMatchCount: z.number().nullable(),
+  enabledMatchCount: z.number().nullable(),
+  inspectedMatchCount: z.number(),
+  message: z.string().nullable(),
+});
 
 const tabSchema = z.object({
   tabIndex: z.number(),
@@ -82,22 +97,23 @@ const generatedTargetSchema = z.object({
     reasons: z.array(z.string()),
   })),
   candidates: z.array(generatedCandidateSchema),
+  recommendedExpression: z.string().nullable(),
+  message: z.string().nullable(),
 });
 
 type BrowserConnector = (args: string[]) => Promise<Browser>;
 
-function ensureResponseFits(result: object, toolName: string) {
+function inspectionResult<T extends Record<string, unknown>>(result: T, toolName: string) {
   const bytes = Buffer.byteLength(JSON.stringify(result));
   if (bytes > MAX_MCP_RESPONSE_BYTES) {
     throw new Error(
       `${toolName} result is ${bytes} bytes, above the ${MAX_MCP_RESPONSE_BYTES}-byte limit. Nothing was truncated; narrow the scope and retry.`,
     );
   }
-}
-
-function isSelectorSyntaxError(error: unknown): error is Error {
-  return error instanceof Error &&
-    /Unexpected token .* while parsing css selector|not a valid XPath expression|invalid XPath expression|failed to parse (?:css|xpath)/i.test(error.message);
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+    structuredContent: result,
+  };
 }
 
 function publicUrl(value: string) {
@@ -179,6 +195,14 @@ export function createProjectMcpServer(
     return selectedPage;
   }
 
+  function selectedTabIndex(page: Page) {
+    const tabIndex = getPages().indexOf(page) + 1;
+    if (page !== selectedPage || tabIndex < 1) {
+      throw new Error('The selected browser tab is no longer available. Refresh the tab list and select it again.');
+    }
+    return tabIndex;
+  }
+
   async function discoverFrames(page: Page) {
     const frames: Array<z.infer<typeof frameSchema>> = [];
 
@@ -212,7 +236,13 @@ export function createProjectMcpServer(
       version: '1.0.0',
     },
     {
-      instructions: 'Project Z MCP Phase 3. Connect only to a browser the user authorizes. List tabs, select the intended application tab, discover frames, inspect an explicitly scoped DOM, generate and uniqueness-check locator candidates, and validate user-supplied XPath or CSS locators. All inspection is read-only; never edit automation files or react automatically to test failures.',
+      instructions: [
+        'Project Z MCP Phase 4. Connect only to an authorized browser. List tabs, select the user-chosen tab and confirm the frame path and screen before inspecting an explicit scope.',
+        'For POMs and repairs, use XPath unless the user explicitly requests Playwright built-ins. Never switch styles without asking.',
+        'When drafting a POM, add a short comment above each relevant locator or reusable method explaining the screen and intended action. Document parameterized controls once. Do not copy selectors, generated IDs or application data into comments.',
+        'For a repair, resolve the property in the workspace. Compare its comment, name and usage with the live controls from generate_locators. Treat comments as context, not proof. If intent is unclear or conflicting, ask the user rather than guessing.',
+        'Inspection is read-only. Present the original locator, diagnosis and verified suggestion for review. Never click, change assertions, edit suite files or monitor failures automatically.',
+      ].join(' '),
     },
   );
 
@@ -223,7 +253,7 @@ export function createProjectMcpServer(
       description: 'Check the Project Z MCP connection and implemented capabilities. This tool does not connect to or inspect a browser.',
       inputSchema: z.object({}),
       outputSchema: z.object({
-        phase: z.literal('3'),
+        phase: z.literal(projectStatus.phase),
         status: z.literal('ready'),
         implemented: z.array(z.string()),
         pending: z.array(z.string()),
@@ -344,8 +374,7 @@ export function createProjectMcpServer(
     },
     async () => {
       const page = requireSelectedPage();
-      const tabIndex = getPages().indexOf(page) + 1;
-      if (tabIndex < 1) throw new Error('The selected browser tab is no longer available. Refresh the tab list and select it again.');
+      const tabIndex = selectedTabIndex(page);
       const result = { tabIndex, frames: await discoverFrames(page) };
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: result };
     },
@@ -356,7 +385,7 @@ export function createProjectMcpServer(
     {
       title: 'Inspect a scoped DOM element',
       description: 'Capture filtered HTML and structured control metadata from one visible, uniquely matched element on the selected tab. Use explicit iframe selectors in the scope; this is read-only and writes no files.',
-      inputSchema: z.object({ scope: z.string().trim().min(1).max(4096) }),
+      inputSchema: z.object({ scope: selectorInput }),
       outputSchema: z.object({
         tabIndex: z.number(),
         scope: z.string(),
@@ -371,21 +400,14 @@ export function createProjectMcpServer(
       const page = requireSelectedPage();
       const captured = await capture(page, scope);
       const result = {
-        tabIndex: getPages().indexOf(page) + 1,
+        tabIndex: selectedTabIndex(page),
         scope,
         framePath: captured.metadata.framePath,
         selector: captured.metadata.modalSelector,
         html: captured.html,
         elements: captured.metadata.elements,
       };
-      if (result.tabIndex < 1) {
-        throw new Error('The selected browser tab is no longer available. Refresh the tab list and select it again.');
-      }
-      ensureResponseFits(result, 'inspect_scoped_dom');
-      return {
-        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-        structuredContent: result,
-      };
+      return inspectionResult(result, 'inspect_scoped_dom');
     },
   );
 
@@ -395,92 +417,19 @@ export function createProjectMcpServer(
       title: 'Validate an XPath or CSS locator',
       description: 'Check a literal XPath or CSS locator in the selected tab and optional explicit iframe path. If given a property name, resolve its value in the automation suite first; this tool does not read or edit suite files. It never clicks or changes the page.',
       inputSchema: z.object({
-        selector: z.string().trim().min(1).max(4096),
-        selectorType: z.enum(['css', 'xpath']),
+        selector: selectorInput,
+        selectorType,
         framePath: z.array(z.string().trim().min(1)).default([]),
       }),
-      outputSchema: z.object({
-        selector: z.string(),
-        selectorType: z.enum(['css', 'xpath']),
-        framePath: z.array(z.string()),
-        status: z.enum(['invalid', 'no_match', 'unique', 'multiple']),
-        syntaxError: z.string().nullable(),
-        matchCount: z.number(),
-        visibleMatchCount: z.number().nullable(),
-        enabledMatchCount: z.number().nullable(),
-        inspectedMatchCount: z.number(),
-        message: z.string().nullable(),
-      }),
+      outputSchema: locatorCheckSchema.extend({ framePath: z.array(z.string()) }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ selector, selectorType, framePath }) => {
       const page = requireSelectedPage();
       const context = await resolveFramePath(page, framePath);
       const locator = context.locator(`${selectorType}=${selector}`);
-      let matchCount: number;
-      try {
-        matchCount = await locator.count();
-      } catch (error) {
-        if (!isSelectorSyntaxError(error)) throw error;
-        const result = {
-          selector,
-          selectorType,
-          framePath,
-          status: 'invalid' as const,
-          syntaxError: error.message,
-          matchCount: 0,
-          visibleMatchCount: 0,
-          enabledMatchCount: 0,
-          inspectedMatchCount: 0,
-          message: null,
-        };
-        ensureResponseFits(result, 'validate_locator');
-        return {
-          content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-          structuredContent: result,
-        };
-      }
-
-      const status = matchCount === 0 ? 'no_match' : matchCount === 1 ? 'unique' : 'multiple';
-      let visibleMatchCount: number | null = 0;
-      let enabledMatchCount: number | null = 0;
-      let inspectedMatchCount = 0;
-      let message: string | null = null;
-      if (matchCount > MAX_LOCATOR_STATUS_MATCHES) {
-        visibleMatchCount = null;
-        enabledMatchCount = null;
-        message = `Matched ${matchCount} elements. Visibility and enabled state were not inspected because the ${MAX_LOCATOR_STATUS_MATCHES}-match inspection limit was exceeded; narrow the selector and retry.`;
-      } else {
-        inspectedMatchCount = matchCount;
-        for (let index = 0; index < matchCount; index += 1) {
-          const match = locator.nth(index);
-          if (await match.isVisible()) visibleMatchCount += 1;
-          if (await match.isEnabled()) enabledMatchCount += 1;
-        }
-        if (status === 'no_match') {
-          message = 'No element matched. Inspect the intended container with inspect_scoped_dom before choosing a replacement.';
-        } else if (status === 'multiple') {
-          message = 'The locator is ambiguous. Inspect the intended container and narrow the selector; no match was selected automatically.';
-        }
-      }
-
-      const result = {
-        selector,
-        selectorType,
-        framePath,
-        status,
-        syntaxError: null,
-        matchCount,
-        visibleMatchCount,
-        enabledMatchCount,
-        inspectedMatchCount,
-        message,
-      };
-      ensureResponseFits(result, 'validate_locator');
-      return {
-        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-        structuredContent: result,
-      };
+      const result = { selector, selectorType, framePath, ...await checkLocator(locator) };
+      return inspectionResult(result, 'validate_locator');
     },
   );
 
@@ -488,132 +437,67 @@ export function createProjectMcpServer(
     'generate_locators',
     {
       title: 'Generate locator candidates',
-      description: 'Generate Playwright, CSS and XPath locator candidates for visible controls inside one explicit scope, then verify each candidate is unique and points to its intended control. Dynamic-attribute detection is heuristic only. This is read-only and writes no files.',
-      inputSchema: z.object({ scope: z.string().trim().min(1).max(4096) }),
+      description: 'Compare live locator candidates in one scoped container. For POMs use recommendedExpression (XPath by default, Playwright built-ins only on request). Add one short screen/action intent comment per locator or reusable method. If the recommendation is null, ask before switching styles. Read-only; writes no files.',
+      inputSchema: z.object({ scope: selectorInput, locatorStyle }),
       outputSchema: z.object({
         tabIndex: z.number(),
         scope: z.string(),
         framePath: z.array(z.string()),
+        locatorStyle,
         targetCount: z.number(),
         dynamicAttributeDetection: z.literal('heuristic'),
         targets: z.array(generatedTargetSchema),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ scope }) => {
+    async ({ scope, locatorStyle }) => {
       const page = requireSelectedPage();
-      const captured = await capture(page, scope);
-      if (captured.metadata.elements.length > MAX_LOCATOR_GENERATION_CONTROLS) {
-        throw new Error(
-          `The scope contains ${captured.metadata.elements.length} controls, above the ${MAX_LOCATOR_GENERATION_CONTROLS}-control generation limit. Narrow the scope and retry.`,
-        );
-      }
+      const result = await generateLocators(page, scope, locatorStyle);
+      return inspectionResult({ tabIndex: selectedTabIndex(page), ...result }, 'generate_locators');
+    },
+  );
 
-      const context = await resolveFramePath(page, captured.metadata.framePath);
-      const root = context.locator(`css=${captured.metadata.modalSelector}`).filter({ visible: true });
-      const rootIsControl = await root.evaluate((element, selector) => element.matches(selector), CONTROL_SELECTOR);
-      const controlLocators: Locator[] = rootIsControl ? [root] : [];
-      controlLocators.push(...await root.locator(CONTROL_SELECTOR).filter({ visible: true }).all());
-      if (controlLocators.length !== captured.metadata.elements.length) {
-        throw new Error('The scoped DOM changed during locator generation. Inspect it again and retry.');
-      }
-
-      const targets = [];
-      for (const [index, control] of captured.metadata.elements.entries()) {
-        const targetLocator = controlLocators[index];
-        if (!targetLocator) {
-          throw new Error('The scoped DOM changed during locator generation. Inspect it again and retry.');
-        }
-        const targetHandle = await targetLocator.elementHandle();
-        if (!targetHandle) {
-          throw new Error('A scoped control disappeared during locator generation. Inspect it again and retry.');
-        }
-
-        try {
-          const generated = generateLocatorCandidates(control);
-          const candidates = [];
-          for (const candidate of generated.candidates) {
-            let locator: Locator;
-            if (candidate.strategy === 'role' && candidate.role && candidate.name) {
-              locator = root.getByRole(candidate.role, {
-                name: candidate.name,
-                exact: true,
-              });
-            } else if (candidate.strategy === 'label' && candidate.name) {
-              locator = root.getByLabel(candidate.name, { exact: true });
-            } else if (candidate.strategy === 'text' && candidate.name) {
-              locator = root.getByText(candidate.name, { exact: true });
-            } else if ((candidate.type === 'css' || candidate.type === 'xpath') && candidate.selector) {
-              locator = root.locator(`${candidate.type}=${candidate.selector}`);
-            } else {
-              throw new Error(`Unsupported generated locator strategy: ${candidate.strategy}.`);
-            }
-
-            const matchCount = await locator.count();
-            let status: z.infer<typeof generatedCandidateSchema>['status'];
-            let matchesTarget: boolean | null = null;
-            let visible: boolean | null = null;
-            let enabled: boolean | null = null;
-            if (matchCount === 0) {
-              status = 'no_match';
-            } else if (matchCount > 1) {
-              status = 'multiple';
-            } else {
-              matchesTarget = await locator.evaluateAll(
-                (matches, target) => matches.length === 1 && matches[0] === target,
-                targetHandle,
-              );
-              status = matchesTarget ? 'unique' : 'matches_other_element';
-              visible = await locator.isVisible();
-              enabled = await locator.isEnabled();
-            }
-            candidates.push({
-              type: candidate.type,
-              expression: candidate.expression,
-              selector: candidate.selector,
-              sourceAttribute: candidate.sourceAttribute,
-              stability: candidate.stability,
-              riskReasons: candidate.riskReasons,
-              status,
-              matchCount,
-              matchesTarget,
-              visible,
-              enabled,
-            });
-          }
-
-          targets.push({
-            index: index + 1,
-            tag: control.tag,
-            role: generated.role,
-            name: control.label ?? control.text ?? null,
-            enabled: control.enabled,
-            attributes: control.attributes,
-            attributeRisks: generated.attributeRisks,
-            candidates,
-          });
-        } finally {
-          await targetHandle.dispose();
-        }
-      }
-
-      const tabIndex = getPages().indexOf(page) + 1;
-      if (tabIndex < 1) {
-        throw new Error('The selected browser tab is no longer available. Refresh the tab list and select it again.');
-      }
-      const result = {
-        tabIndex,
-        scope,
-        framePath: captured.metadata.framePath,
-        targetCount: targets.length,
-        dynamicAttributeDetection: 'heuristic' as const,
-        targets,
-      };
-      ensureResponseFits(result, 'generate_locators');
-      return {
-        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
-        structuredContent: result,
-      };
+  server.registerTool(
+    'suggest_locator_repair',
+    {
+      title: 'Diagnose a locator and suggest a verified repair',
+      description: 'Check the original literal selector in an explicit scope. Resolve properties in the workspace first. Compare POM intent comments, property name and usage with generate_locators; supply an independently confirmed target, not a guess from the old selector. If unclear or conflicting, omit target and ask the user. No clicks, suite edits or saved fingerprints.',
+      inputSchema: z.strictObject({
+        scope: selectorInput.describe('CSS frame path and visible container, as for generate_locators.'),
+        selector: selectorInput,
+        selectorType,
+        selectorScope: z.enum(['container', 'frame']).default('container')
+          .describe('Where the original locator starts. Use frame for page/frame-level selectors. Replacements always start at the container.'),
+        target: z.strictObject({
+          role: selectorInput.optional(),
+          name: selectorInput.optional(),
+          testId: selectorInput.optional(),
+        }).optional().describe('Exact current name or data-testid, optionally narrowed by role. All supplied fields must agree.'),
+        locatorStyle,
+      }),
+      outputSchema: z.object({
+        tabIndex: z.number(),
+        scope: z.string(),
+        framePath: z.array(z.string()),
+        selectorScope: z.enum(['container', 'frame']),
+        locatorStyle,
+        original: locatorCheckSchema.extend({ matchesTarget: z.boolean().nullable() }),
+        diagnosis: z.enum(['invalid', 'no_match', 'multiple', 'hidden', 'disabled', 'unique', 'matches_other_element']),
+        targetMatchCount: z.number().nullable(),
+        target: z.object({
+          index: z.number(), role: z.string().nullable(), name: z.string().nullable(),
+          testId: z.string().nullable(), enabled: z.boolean(),
+        }).nullable(),
+        outcome: z.enum(['suggested', 'no_change', 'needs_clarification', 'unavailable']),
+        replacement: generatedCandidateSchema.nullable(),
+        message: z.string(),
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async request => {
+      const page = requireSelectedPage();
+      const result = await suggestLocatorRepair(page, request);
+      return inspectionResult({ tabIndex: selectedTabIndex(page), ...result }, 'suggest_locator_repair');
     },
   );
 

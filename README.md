@@ -1,6 +1,6 @@
 # Project Z: browser automation maintenance
 
-Project Z is a Playwright and TypeScript browser-inspection tool with a local MCP server for Copilot. Manually open the application, select a browser tab and scope, then inspect sanitized DOM or validate an XPath/CSS locator. The CLI can also save filtered HTML and structured control details locally.
+Project Z is a Playwright and TypeScript browser-inspection tool with a local MCP server for Copilot. Manually open the application, select a browser tab and scope, then inspect sanitized DOM, generate locators or request a verified repair suggestion. The CLI can also save filtered HTML and structured control details locally.
 
 Copilot can use the inspected DOM to create POMs and reusable methods, resolve locator properties in your suite and suggest replacements. Workflows are user-initiated: Project Z does not monitor failed tests or automatically edit your automation suite.
 
@@ -53,7 +53,7 @@ Run these in PowerShell, **not** at `Scope >`. Choose one start or connection co
 | `npm run connect -- debug edge` | Connect to an existing Edge instance with remote debugging enabled. |
 | `npm run connect -- debug chrome` | Connect to an existing Chrome instance with remote debugging enabled. |
 | `npm run connect -- debug 9222` | Connect to an existing local debugging port. Replace `9222` with your port. |
-| `npm run mcp` | Run the Phase 2 MCP stdio server. Normally Copilot launches it; use this only for MCP debugging. |
+| `npm run mcp` | Run the MCP stdio server. Normally Copilot launches it; use this only for MCP debugging. |
 | `npm run build` | Type-check and compile the TypeScript source into `dist/`. |
 | `npm test` | Run the Node test suite, including headless Chromium capture, browser connection and MCP protocol tests. |
 
@@ -109,7 +109,7 @@ Example tool arguments:
 
 Only provide `profile` for extension mode and only provide `port` for debug mode with `browser: "port"`. Refresh the tab list before choosing a 1-based `tabIndex`. The MCP server does not select a tab automatically.
 
-The status tool reports phase `3`; browser connection, scoped DOM inspection, locator validation and candidate generation are implemented.
+The status tool reports phase `4`. Restart `project-z` after updating the server so Copilot discovers `suggest_locator_repair`.
 
 ### Phase 2C: scoped DOM inspection
 
@@ -149,9 +149,11 @@ For stale or ambiguous locators, Copilot can inspect a narrow DOM scope, suggest
 
 | Tool | Inputs | Purpose |
 | --- | --- | --- |
-| `generate_locators` | `scope` | Generate Playwright role/label/text expressions plus CSS and XPath attribute/text candidates for visible controls in the scoped container. Validate each candidate's uniqueness and whether it resolves to the intended control. |
+| `generate_locators` | `scope`, optional `locatorStyle` | Compare Playwright, CSS and XPath candidates and recommend a verified expression for each control in the requested style. |
 
-Use the same explicit frame scope as `inspect_scoped_dom`. For each control, results include locator candidates, match counts, whether a unique match is the intended control, visible/enabled state, and attribute-risk notes. Prefer candidates with `status: "unique"`, `matchesTarget: true`, `visible: true`, and `stability: "preferred"`. The generated Playwright expressions are relative to a POM `scope` locator for the selected container.
+Use the same explicit frame scope as `inspect_scoped_dom`. Each target includes the full candidate list for comparison, plus `recommendedExpression` for the POM. The expression starts at `scope`, a Playwright Locator for the selected container. A recommendation must uniquely identify the intended visible control. Check `enabled` before planning an interaction.
+
+**XPath is the default** even for a Playwright POM. Only request `locatorStyle: "playwright"` for native methods such as `getByRole`, `getByLabel` and `getByTestId`. If the selected style cannot be verified, the recommendation is `null` with an explanation. Copilot should ask before switching styles.
 
 The tool is read-only and does not create POM files or edit the suite; ask Copilot to use the verified expressions when drafting your POM. It inspects at most 25 controls in a scope and, like other structured tools, rejects results larger than 65,536 bytes rather than truncating them.
 
@@ -159,7 +161,19 @@ Dynamic-attribute detection is heuristic: patterns such as framework-generated I
 
 Example prompt:
 
-> Use Project Z to connect to my browser and select the tab I name. Generate locators for `iframe[data-testid="iframe-page-planning"] >> [role="dialog"]:has(h2:text-is("Create Query"))`. For the POM, use only candidates that uniquely match the intended visible control, prefer accessible role/name or test attributes, and avoid attributes flagged for dynamic risk. Draft the POM in `C:\Temp\CreateQueryModal.page.ts`; do not edit the repository.
+> Use Project Z to generate locators for `iframe[data-testid="iframe-page-planning"] >> [role="dialog"]:has(h2:text-is("Create Query"))` on the selected tab. Draft a TypeScript POM in chat with reusable methods and short comments describing each action. Don't edit the repository.
+
+### Phase 4: diagnose and suggest a locator repair
+
+| Tool | Inputs | Purpose |
+| --- | --- | --- |
+| `suggest_locator_repair` | `scope`, `selector`, `selectorType`; optional `target`, `selectorScope`, `locatorStyle` | Diagnose a literal CSS or XPath locator and check a replacement against an independently identified control. No clicks, file edits or stored fingerprints. |
+
+Copilot resolves a property in the workspace and compares its intent comment, name and usage with the current scoped controls. A comment should describe the screen and action, not repeat the selector. Document a parameterized method once rather than once per item.
+
+> Use Project Z to check `createQueryButton` in `iframe[data-testid="iframe-page-planning"] >> [role="dialog"]:has(h2:text-is("Create Query"))`. It submits the selected measures, not the button that opens the dialog. Compare the POM with the current controls, then use `suggest_locator_repair`. Show the original, diagnosis and verified replacement. Ask if the target is unclear. Don't edit files.
+
+The original is checked relative to the container by default. Use `selectorScope: "frame"` for an original page/frame-level selector. Replacements are always container-relative. Supply the intended control's current name or test ID, not just the text from the failed selector. Without a confirmed target the tool can diagnose the selector but won't propose a replacement. See the [repair arguments and outcomes](./docs/TOOLS.md#request-a-repair-suggestion).
 
 ### Phase 2A: MCP setup and status tool
 
@@ -177,6 +191,7 @@ Example prompt:
 - [`src/mcp.ts`](./src/mcp.ts): MCP stdio entry point. Keep stdout reserved for MCP messages.
 - [`src/mcp-server.ts`](./src/mcp-server.ts): server identity, instructions and MCP tools.
 - [`src/locator-generator.ts`](./src/locator-generator.ts): candidate generation and heuristic attribute-risk detection.
+- [`src/locator-checks.ts`](./src/locator-checks.ts): live target identity checks, style recommendations and repair decisions.
 - [`test/mcp.test.ts`](./test/mcp.test.ts): verifies configured stdio discovery and invocation.
 - [`test/mcp-browser.test.ts`](./test/mcp-browser.test.ts): verifies browser attachment, tab selection, nested frame discovery and safe disconnection.
 
@@ -338,7 +353,7 @@ Browser choice, profile or port, tab, and scope are runtime inputs. **No project
 | Setting | Current behavior | Source |
 | --- | --- | --- |
 | Runtime and dependencies | Node.js `>=22.18.0`, ESM, Playwright `1.66.0`, MCP SDK `1.32.2`, Zod `4.6.7`, TypeScript `7.0.2`. | [package.json](./package.json) |
-| MCP transport | Local stdio server, identity `project-z`, browser, scoped inspection and locator-validation tools, no external AI API key. | [src/mcp.ts](./src/mcp.ts), [src/mcp-server.ts](./src/mcp-server.ts), [.mcp.json](./.mcp.json) |
+| MCP transport | Local stdio server, identity `project-z`, browser, scoped inspection, locator generation, validation and repair suggestions, no external AI API key. | [src/mcp.ts](./src/mcp.ts), [src/mcp-server.ts](./src/mcp-server.ts), [.mcp.json](./.mcp.json) |
 | Browser launch | Chromium, `headless: false`, `viewport: null` (use the window size), new temporary context. | [src/index.ts](./src/index.ts) |
 | Existing tabs | First connected browser context. Skips `chrome:`, `edge:`, `devtools:` and `chrome-extension:` pages. One available tab is selected automatically; multiple tabs prompt by title. | [src/index.ts](./src/index.ts) |
 | Extension | `chrome` or `edge`; optional `Default` or `Profile N` directory. Approval timeout: 120 seconds. No tab grouping or closing shared tabs on disconnect. | [src/connect.ts](./src/connect.ts) |

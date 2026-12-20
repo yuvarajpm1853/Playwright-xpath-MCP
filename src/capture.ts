@@ -1,9 +1,9 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { errors, type FrameLocator, type Page } from 'playwright';
-import { CONTROL_SELECTOR, extractModal } from './extract.ts';
+import { extractModal } from './extract.ts';
 
-export async function capture(page: Page, scope: string) {
+export async function resolveScope(page: Page, scope: string) {
   const framePath = scope.split('>>').map(part => part.trim());
   const modalSelector = framePath.pop();
   if (!modalSelector || framePath.includes('')) {
@@ -11,8 +11,13 @@ export async function capture(page: Page, scope: string) {
   }
 
   const context = await resolveFramePath(page, framePath);
-  const modal = await resolveVisible(context, modalSelector, 'modal');
-  const { html, elements } = await modal.evaluate(extractModal, CONTROL_SELECTOR);
+  const root = await resolveVisible(context, modalSelector, 'modal');
+  return { context, root, framePath, modalSelector };
+}
+
+export async function capture(page: Page, scope: string) {
+  const { root, framePath, modalSelector } = await resolveScope(page, scope);
+  const { html, elements } = await root.evaluate(extractModal, false);
   return { html, metadata: { framePath, modalSelector, elements } };
 }
 

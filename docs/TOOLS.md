@@ -14,8 +14,9 @@ For first-time setup, see [Enable in VS Code](../README.md#enable-in-vs-code) an
 | `select_browser_tab` | `tabIndex` (integer starting at 1) | Sets the tab that Project Z will inspect. Use the index from the latest tab list. |
 | `list_browser_frames` | None | Shows the selected tab's frame hierarchy, parent IDs, iframe attributes and suggested CSS selectors when available. |
 | `inspect_scoped_dom` | `scope` (string) | Returns filtered HTML and control metadata for one visible element, such as a heading or dialog. |
-| `generate_locators` | `scope` (string) | Generates Playwright, CSS and XPath candidates for controls in a container. Checks whether each candidate uniquely identifies the intended control. |
+| `generate_locators` | `scope`, optional `locatorStyle` | Checks Playwright, CSS and XPath candidates and recommends one verified expression per control in the selected style. |
 | `validate_locator` | `selector` (string), `selectorType` (`css` or `xpath`), optional `framePath` (string array) | Checks an existing literal selector in the specified frame or main document and reports matches, visibility and enabled state. |
+| `suggest_locator_repair` | `scope`, `selector`, `selectorType`; optional `target`, `selectorScope`, `locatorStyle` | Diagnoses the original locator and proposes a verified replacement only when the intended control is clear. |
 | `disconnect_browser` | None | Clears the connection and tab selection without closing the browser or its tabs. |
 
 ## Connect and select a tab
@@ -48,16 +49,19 @@ Use `inspect_scoped_dom` to understand the markup. Use `generate_locators` when 
 
 **Dialog inside an iframe:**
 
-> Use `generate_locators` for `iframe[data-testid="iframe-page-planning"] >> [role="dialog"]:has(h2:text-is("Create Query"))`. Draft a TypeScript Playwright page object in chat with reusable checkbox and button methods. Prefer unique role/name or test ID locators that match the intended visible control. Explain any dynamic attribute warnings. Don't click anything or write files.
+> Use `generate_locators` for `iframe[data-testid="iframe-page-planning"] >> [role="dialog"]:has(h2:text-is("Create Query"))`. Draft a TypeScript Playwright page object in chat with reusable checkbox and button methods. Use the verified recommendations and include a short intent comment for each action. Don't click anything or write files.
 
 **Nested frames:** For a scope like `iframe#outer >> iframe#inner >> [role="dialog"]`, include both frames only if one is inside the other. For sibling frames, include only the branch containing your target.
 
-Generated expressions such as `scope.getByRole("button", { name: "Create", exact: true })` assume `scope` is a Playwright **Locator** for the container, not the input string. For the dialog above:
+Both generation and repair use **XPath by default**. Saying "Playwright POM" does not change the style. To opt in to native methods, add "Use Playwright built-in locators" to the prompt (`locatorStyle: "playwright"`). The other supported value is `"xpath"`.
+
+Use `recommendedExpression` for each control. The full `candidates` list is for comparison, not permission to fall back to another style. If the recommendation is `null`, read `message` and ask before switching styles. Generated expressions start at `scope`, a Playwright **Locator** for the container, not the input string. For example, with built-ins requested:
 
 ```ts
 const scope = page
   .frameLocator('iframe[data-testid="iframe-page-planning"]')
   .locator('[role="dialog"]:has(h2:text-is("Create Query"))');
+// Submits the selected measures in the Create Query dialog.
 const createButton = scope.getByRole('button', { name: 'Create', exact: true });
 ```
 
@@ -85,9 +89,41 @@ Results distinguish `invalid` syntax, `no_match`, `unique` and `multiple`. A uni
 
 Copilot reads the workspace and drafts code. Project Z only inspects the browser; it does not read suite files, save POMs or monitor test failures.
 
+## Request a repair suggestion
+
+> Use Project Z to diagnose `createQueryButton`. In the Create Query dialog it submits the selected measures. Compare the comment, property name and usage with `generate_locators` in `iframe[data-testid="iframe-page-planning"] >> [role="dialog"]:has(h2:text-is("Create Query"))`. Use `suggest_locator_repair` and show the original, diagnosis and proposed change. Don't edit the suite.
+
+Copilot resolves the original CSS or XPath value. A POM comment is a clue, not proof. If it is missing, use the call sites or ask the user. If evidence conflicts, omit `target` and ask for clarification. Do not infer the target solely from a match for the old selector.
+
+For example, suppose the submit button was renamed to "Generate" and the user confirmed its current test ID. Another button might still be labeled "Create":
+
+```json
+{
+  "scope": "iframe[data-testid=\"iframe-page-planning\"] >> [role=\"dialog\"]:has(h2:text-is(\"Create Query\"))",
+  "selectorType": "xpath",
+  "selector": ".//button[normalize-space(.)='Create']",
+  "target": { "role": "button", "testId": "submit-query" }
+}
+```
+
+- `selectorType` describes the **original** literal selector (`css` or `xpath`, without an engine prefix). `selectorScope` defaults to `"container"`; set it to `"frame"` if the original starts at the page or frame rather than the container.
+- `target` describes the intended **current** control using its exact `name` from `generate_locators` or `testId` (`data-testid`), optionally narrowed by `role`. All supplied fields must match one scoped control. A role alone is insufficient.
+- `locatorStyle` selects the **replacement** style independently of the original. `replacement.expression` is always relative to the scoped container, even for frame-level originals.
+
+Read `original` for match counts and syntax errors, `diagnosis` for the failure classification, and `outcome` for the next step:
+
+| Outcome | Meaning |
+| --- | --- |
+| `suggested` | Review `replacement` and its live visibility, enabled and identity checks. A unique original matching a different control is diagnosed as `matches_other_element`. |
+| `no_change` | The original already targets the intended control, or the matched element is hidden or disabled. Check screen state before changing the locator. |
+| `needs_clarification` | The target is missing, conflicting or ambiguous. Confirm the intended control rather than selecting the first match. |
+| `unavailable` | No verified candidate in the requested style is suitable. Read `message` and ask before changing styles. |
+
+Only `suggested` returns a non-null replacement. No outcome clicks a control, edits a file or saves element history.
+
 ## Limits and cleanup
 
-- Inspection and generation reject structured results over 65,536 bytes without truncating them. Generation also rejects scopes with more than 25 controls. Choose a smaller container and retry.
+- Inspection, generation and repair reject structured results over 65,536 bytes without truncating them. Generation and repair also reject scopes with more than 25 controls. Choose a smaller container and retry.
 - For more than 100 matches, `validate_locator` returns the exact total but leaves visibility and enabled counts unavailable. Narrow the selector.
 - When finished, disconnect. If you enabled remote debugging for this session, turn it off separately.
 

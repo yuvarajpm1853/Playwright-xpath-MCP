@@ -1,12 +1,5 @@
 // Playwright runs this function in the selected frame. Only the filtered copy leaves the browser.
-export const CONTROL_SELECTOR = [
-  'input', 'textarea', 'select', 'button', 'a[href]', 'summary', '[contenteditable]:not([contenteditable="false" i])',
-  '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]', '[role="checkbox"]',
-  '[role="radio"]', '[role="switch"]', '[role="textbox"]', '[role="combobox"]', '[role="listbox"]',
-  '[role="searchbox"]', '[role="slider"]', '[role="spinbutton"]',
-].join(',');
-
-export function extractModal(root: Element, controls: string) {
+export function extractModal(root: Element, trackTargets: boolean) {
   if (root.matches('html, body')) {
     throw new Error('Select a modal or container, not the whole document.');
   }
@@ -23,6 +16,12 @@ export function extractModal(root: Element, controls: string) {
   ];
   const pathAttributes = [...svgAttributes, 'd', 'pathLength'];
   const editable = '[contenteditable]:not([contenteditable="false" i])';
+  const controls = [
+    'input', 'textarea', 'select', 'button', 'a[href]', 'summary', editable,
+    '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]', '[role="checkbox"]',
+    '[role="radio"]', '[role="switch"]', '[role="textbox"]', '[role="combobox"]', '[role="listbox"]',
+    '[role="searchbox"]', '[role="slider"]', '[role="spinbutton"]',
+  ].join(',');
   const captions = [
     'label', 'legend', 'button', 'a', 'summary', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'th',
     '[role="heading"]', '[role="button"]', '[role="link"]', '[role="tab"]', '[role="menuitem"]',
@@ -44,6 +43,8 @@ export function extractModal(root: Element, controls: string) {
   }
 
   const items: { copy: Element; enabled: boolean }[] = [];
+  // Keep the exact source nodes in a browser-side handle, not a second query by DOM position.
+  const targets: Element[] = [];
   function copyElement(el: Element, keepText: boolean): Element | null {
     const isSvg = el instanceof SVGSVGElement || el instanceof SVGGElement || el instanceof SVGPathElement;
     if (!(el instanceof HTMLElement || isSvg) || el.matches(omit)) return null;
@@ -75,6 +76,7 @@ export function extractModal(root: Element, controls: string) {
     if (el.matches(editable)) copy.setAttribute('contenteditable', '');
     if (el.matches(controls) && !el.matches('[role="dialog"], [role="alertdialog"], [role="presentation"], [role="none"]')) {
       items.push({ copy, enabled: !el.closest(':disabled, [aria-disabled="true"], [inert]') });
+      if (trackTargets) targets.push(el);
     }
 
     if (el instanceof SVGPathElement || el.matches(fields)) return copy;
@@ -110,5 +112,5 @@ export function extractModal(root: Element, controls: string) {
       enabled,
     };
   });
-  return { html: modal.outerHTML, elements };
+  return { html: modal.outerHTML, elements, targets };
 }

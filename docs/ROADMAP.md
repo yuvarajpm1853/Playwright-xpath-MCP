@@ -31,6 +31,7 @@ The browser intermediary should inspect only the user-selected tab and explicitl
 | Phase 2C — Scoped DOM inspection | Complete | Return scoped, sanitized HTML and structured controls directly through MCP. |
 | Phase 2D — Locator validation | Complete | Check user-supplied XPath/CSS locators and support reviewable alternatives. |
 | Phase 3 — Locator generation | Complete | Generate Playwright/CSS/XPath candidates from scoped controls and validate uniqueness against the live DOM. |
+| Phase 4 — Locator repair | Implemented | Use POM comments and live DOM checks to suggest replacements that preserve the original test intent. |
 
 These are functional milestones, not assigned semantic version numbers. Decide package/repository versioning separately when preparing a distributable release.
 
@@ -153,6 +154,50 @@ These are functional milestones, not assigned semantic version numbers. Decide p
 
 - `generate_locators` returns validated locator expressions and candidate metadata; it does not write a POM. Copilot can use the generated results and user-provided repository instructions to draft a POM at the location the user requests. Candidate dynamic-risk labels are heuristic, not evidence from multiple runs.
 
+### Phase 4 — Locator repair (implemented)
+
+Keep the purpose of a control beside the code that uses it. Do not create or maintain element fingerprints, separate JSON files or a locator history database for repairs.
+
+**Requirements**
+
+- **4A — Diagnose the existing locator.** On request, check a supplied XPath or CSS selector, or have Copilot resolve a POM property. Confirm the selected tab, frame path and screen state before attributing a failure to a changed locator. Distinguish invalid syntax, missing or multiple matches, and hidden or disabled controls.
+- **4B — Document intent in the POM.** When drafting a POM, Copilot adds a short comment above the relevant locator or reusable method describing where the control is used and what it accomplishes. Document a parameterized control once, not once per rendered item. Avoid copying selectors, generated IDs or application data into comments.
+- **4C — Compare replacements.** Copilot reads the comment, property name and usage, then compares them with candidates from `generate_locators` in the requested scope. Prefer stable test IDs, roles, names and labels. Treat comments as context, not proof. If the evidence conflicts or the intended control is unclear, ask the user rather than guessing.
+- **4D — Propose a repair.** Show the original locator, diagnosis, proposed replacement and live validation results. Verify that the replacement uniquely matches the intended visible control in the correct frame and container, and report whether it is enabled. Do not click controls, change assertions or apply edits automatically.
+
+**Locator choice for new POMs and proposed repairs**
+
+Copilot chooses the output style from the user's prompt. This choice does not change the CSS scope or how an existing locator is checked during diagnosis.
+
+**XPath by default.** Use XPath when the prompt requests it or leaves the locator style unspecified. For example, "Create a Playwright POM for Create Query" specifies the framework, not a preference for built-in locators.
+
+```ts
+// Submits the selected measures in the Create Query dialog.
+this.createButton = this.dialog.locator("xpath=.//button[normalize-space(.)='Create']");
+```
+
+**Playwright built-ins on explicit request.** For a prompt such as "Use Playwright's built-in locators for Create Query", choose a suitable method such as `getByRole`, `getByLabel` or `getByTestId`.
+
+```ts
+// Submits the selected measures in the Create Query dialog.
+this.createButton = this.dialog.getByRole('button', { name: 'Create', exact: true });
+```
+
+Both examples target the same dialog action. If no candidate in the selected style can be verified, explain why and ask before switching styles.
+
+**Release acceptance**
+
+- For both POM creation and repair suggestions, verify that an unspecified style and an explicit XPath request produce XPath, while a request for Playwright built-ins produces native locator methods.
+- Validate the actual XPath and built-in method against the same control in the main document and in nested frames. Each must uniquely identify the intended visible control within its container and report its enabled state. Reject ambiguous or wrong-element matches without silently changing styles.
+- Verify that a renamed button can be identified using its documented purpose and live context, even when another button still matches the old name.
+- Support existing POMs without comments and direct selector input without requiring a migration. Test missing, stale and conflicting comments; report uncertainty when no safe replacement can be verified.
+- Confirm that a repair request leaves the application and suite unchanged and creates no fingerprint files.
+
+**Current implementation boundary**
+
+- Copilot interprets prompts and reads POM comments, properties and usage. The MCP server does not parse suite files or execute user-supplied TypeScript. It checks the original CSS/XPath selector and the independently confirmed control against the selected screen.
+- `generate_locators` reports `recommendedExpression` alongside the candidate list. `suggest_locator_repair` returns a diagnosis and either a checked replacement or a reason to stop. Both default to `locatorStyle: "xpath"` and accept `"playwright"` for native methods. See the [tool reference](./TOOLS.md#request-a-repair-suggestion).
+
 ## Shared release gate
 
 Before calling a milestone complete:
@@ -166,4 +211,4 @@ Before calling a milestone complete:
 ## Deferred decisions
 
 - A numeric package/repository version scheme has not been agreed.
-- Any post-Phase-3 automatic workflow, extension packaging or code-editing capability requires a separate scope decision.
+- Automatic workflows, extension packaging and applying proposed edits to the automation suite require separate scope decisions.

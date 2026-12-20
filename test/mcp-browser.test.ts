@@ -77,6 +77,7 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
     'inspect_scoped_dom',
     'validate_locator',
     'generate_locators',
+    'suggest_locator_repair',
     'disconnect_browser',
   ]);
 
@@ -275,7 +276,9 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
     'Opaque long numeric value may be generated or data-specific.',
   ]);
 
-  for (const [selector, selectorType] of [['button[', 'css'], ['//*[', 'xpath']] as const) {
+  for (const [selector, selectorType] of [
+    ['button[', 'css'], ['button:missing', 'css'], ['//*[', 'xpath'], ['count(//button)', 'xpath'],
+  ] as const) {
     const invalid = await client.callTool({
       name: 'validate_locator',
       arguments: { selector, selectorType, framePath: nestedFramePath },
@@ -306,6 +309,134 @@ test('connects, selects a tab, discovers nested frames, and disconnects without 
   assert.equal((disconnected.structuredContent as { connected: boolean }).connected, false);
   assert.equal(owner.pages().length, 2);
   assert.equal(second.isClosed(), false);
+});
+
+test('checks POM recommendations and repairs without changing the screen', async t => {
+  const browser = await chromium.launch();
+  const server = createProjectMcpServer(async () => browser);
+  const client = new Client({ name: 'project-z-repair-test', version: '1.0.0' });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    await browser.close();
+  });
+  const page = await browser.newPage();
+  const markup = `
+    <button data-testid="submit-query">Generate</button>
+    <div id="query" role="dialog" onclick="this.dataset.clicked='yes'">
+      <button>Create</button>
+      <button data-testid="submit-query">Generate</button>
+      <button><span>Close</span></button>
+      <button id="disabled" disabled>Disabled</button>
+      <button id="hidden" hidden>Hidden</button>
+      <button>Duplicate</button><button>Duplicate</button>
+      <span id="code-label">Code</span><input aria-labelledby="code-label" value="private-value">
+      <button aria-hidden="true" aria-label="Glyph"></button>
+    </div>`;
+  await page.setContent(`${markup}
+    <div id="credentials"><label for="radix-1">User's "PIN"</label><input id="radix-1" type="password"></div>
+    <iframe name="outer" srcdoc="<iframe name='inner'></iframe>"></iframe>`);
+  const inner = page.frame({ name: 'inner' });
+  assert.ok(inner);
+  await inner.setContent(markup);
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  async function call(name: string, args: Record<string, unknown>) {
+    const response = await client.callTool({ name, arguments: args });
+    assert.equal(response.isError, undefined, JSON.stringify(response.content));
+    assert.doesNotMatch(JSON.stringify(response), /private-value/);
+    return response.structuredContent;
+  }
+  await call('connect_browser', { mode: 'debug', browser: 'port', port: 9222 });
+  await call('select_browser_tab', { tabIndex: 1 });
+  const original = { selectorType: 'xpath', selector: ".//button[normalize-space(.)='Create']" };
+  const submit = { role: 'button', testId: 'submit-query' };
+
+  for (const scope of ['#query', 'iframe[name="outer"] >> iframe[name="inner"] >> #query']) {
+    await t.test(`checks both styles against the intended renamed button in ${scope}`, async () => {
+      for (const preference of [{}, { locatorStyle: 'xpath' }, { locatorStyle: 'playwright' }]) {
+        const locatorStyle = preference.locatorStyle ?? 'xpath';
+        const expression = locatorStyle === 'xpath'
+          ? `scope.locator("xpath=.//*[@data-testid='submit-query']")`
+          : 'scope.getByTestId("submit-query")';
+        const generated = await call('generate_locators', { scope, ...preference });
+        assert.partialDeepStrictEqual(generated, {
+          locatorStyle, targets: [
+            { name: 'Generate', recommendedExpression: expression },
+            { name: 'Close', candidates: [{ status: 'matches_other_element', matchesTarget: false }] },
+          ],
+        });
+        const repair = await call('suggest_locator_repair', { scope, ...original, target: submit, ...preference });
+        assert.partialDeepStrictEqual(repair, {
+          locatorStyle, diagnosis: 'matches_other_element', outcome: 'suggested',
+          original: { ...original, matchCount: 1, matchesTarget: false },
+          target: { name: 'Generate' },
+          replacement: { type: locatorStyle, expression, matchCount: 1, matchesTarget: true, visible: true, enabled: true },
+        });
+      }
+      const close = await call('suggest_locator_repair', {
+        scope, selectorType: 'css', selector: '#old', target: { name: 'Close' }, locatorStyle: 'playwright',
+      });
+      assert.partialDeepStrictEqual(close, {
+        diagnosis: 'no_match', outcome: 'suggested',
+        replacement: { expression: 'scope.getByRole("button", { name: "Close", exact: true })', matchesTarget: true },
+      });
+    });
+  }
+
+  const repair = (args: Record<string, unknown>) => call('suggest_locator_repair', {
+    scope: '#query', selectorType: 'css', selector: '#old', ...args,
+  });
+  await t.test('uses a quoted label instead of a generated field ID', async () => {
+    for (const locatorStyle of ['xpath', 'playwright']) {
+      const result = await repair({ scope: '#credentials', target: { name: `User's "PIN"` }, locatorStyle });
+      assert.partialDeepStrictEqual(result, {
+        outcome: 'suggested', replacement: { type: locatorStyle, sourceAttribute: 'label', matchesTarget: true },
+      });
+    }
+  });
+
+  await t.test('withholds proposals for missing, stale, conflicting or ambiguous intent', async () => {
+    for (const [target, count] of [
+      [undefined, null], [{ role: 'button' }, null], [{ name: 'Old label' }, 0],
+      [{ ...submit, name: 'Create' }, 0], [{ name: 'Duplicate' }, 2],
+    ] as const) {
+      assert.partialDeepStrictEqual(await repair({ target, ...original }), {
+        diagnosis: 'unique', targetMatchCount: count, outcome: 'needs_clarification', replacement: null,
+      });
+    }
+  });
+
+  await t.test('distinguishes state problems from an invalid or ambiguous original', async () => {
+    for (const [selector, diagnosis] of [['#hidden', 'hidden'], ['#disabled', 'disabled'], ['[data-testid="submit-query"]', 'unique']]) {
+      assert.partialDeepStrictEqual(await repair({ selector, target: submit }), {
+        diagnosis, outcome: 'no_change', replacement: null,
+      });
+    }
+    assert.partialDeepStrictEqual(await repair({ selector: 'button[', target: submit }), {
+      diagnosis: 'invalid', outcome: 'suggested', replacement: { type: 'xpath', status: 'unique' },
+    });
+    assert.partialDeepStrictEqual(await repair({ selector: '[data-testid="submit-query"]', selectorScope: 'frame', target: submit }), {
+      diagnosis: 'multiple', original: { matchCount: 2 }, outcome: 'suggested', replacement: { matchCount: 1 },
+    });
+  });
+
+  await t.test('never substitutes another style or picks the first duplicate', async () => {
+    for (const [name, locatorStyle] of [['Code', 'xpath'], ['Glyph', 'playwright']] as const) {
+      assert.partialDeepStrictEqual(await repair({ target: { name }, locatorStyle }), {
+        outcome: 'unavailable', replacement: null,
+      });
+      const generated = await call('generate_locators', { scope: '#query', locatorStyle });
+      assert.partialDeepStrictEqual(generated, {
+        targets: [{ name: 'Duplicate', recommendedExpression: null }, { name, recommendedExpression: null }],
+      });
+    }
+  });
+  for (const frame of [page.mainFrame(), inner]) {
+    assert.equal(await frame.locator('#query').getAttribute('data-clicked'), null);
+    assert.equal(await frame.locator('#query input').inputValue(), 'private-value');
+  }
 });
 
 test('rejects invalid browser connection combinations without attempting to connect', async () => {

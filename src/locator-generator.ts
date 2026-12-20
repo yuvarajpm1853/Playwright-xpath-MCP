@@ -1,3 +1,5 @@
+import type { Locator } from 'playwright';
+
 type Control = {
   tag: string;
   attributes: Record<string, string>;
@@ -16,12 +18,10 @@ type LocatorCandidate = {
   type: 'playwright' | 'css' | 'xpath';
   expression: string;
   selector: string | null;
-  sourceAttribute: string | null;
+  sourceAttribute: string;
   stability: 'preferred' | 'review';
   riskReasons: string[];
-  strategy: 'role' | 'label' | 'text' | 'attribute';
-  role?: SupportedRole;
-  name?: string;
+  locate: (scope: Locator) => Locator;
 };
 
 const testAttributes = ['data-testid', 'data-test', 'data-qa', 'data-cy', 'data-automation-id'];
@@ -66,7 +66,9 @@ function implicitRole(control: Control): SupportedRole | undefined {
       if (type === 'radio') return 'radio';
       if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button';
       if (type === 'search') return 'searchbox';
-      if (['hidden', 'range', 'color', 'file'].includes(type)) return undefined;
+      if (type === 'number') return 'spinbutton';
+      if (type === 'range') return 'slider';
+      if (['hidden', 'password', 'color', 'file'].includes(type)) return undefined;
       return 'textbox';
     case 'textarea':
       return 'textbox';
@@ -97,120 +99,85 @@ function attributeRisk(attribute: string, value: string) {
   return reasons;
 }
 
-function createCandidate(
-  type: LocatorCandidate['type'],
-  expression: string,
-  selector: string | null,
-  sourceAttribute: string | null,
-  riskReasons: string[],
-  strategy: LocatorCandidate['strategy'],
-  role?: SupportedRole,
-  name?: string,
-): LocatorCandidate {
-  return {
-    type,
-    expression,
-    selector,
-    sourceAttribute,
-    stability: riskReasons.length === 0 ? 'preferred' : 'review',
-    riskReasons,
-    strategy,
-    ...(role ? { role } : {}),
-    ...(name ? { name } : {}),
-  };
-}
-
 export function generateLocatorCandidates(control: Control) {
   const candidates: LocatorCandidate[] = [];
-  const seen = new Set<string>();
-  const add = (candidate: LocatorCandidate) => {
-    const key = `${candidate.type}:${candidate.expression}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    candidates.push(candidate);
-  };
+  function add(candidate: Omit<LocatorCandidate, 'stability'>) {
+    candidates.push({ ...candidate, stability: candidate.riskReasons.length ? 'review' : 'preferred' });
+  }
+
+  function addSelector(type: 'css' | 'xpath', selector: string, sourceAttribute: string, riskReasons: string[]) {
+    const value = type === 'xpath' ? `xpath=${selector}` : selector;
+    add({
+      type, selector, sourceAttribute, riskReasons,
+      expression: `scope.locator(${JSON.stringify(value)})`,
+      locate: scope => scope.locator(value),
+    });
+  }
 
   const role = implicitRole(control);
   const name = control.label?.trim() || control.text?.trim();
+  const testId = control.attributes['data-testid'];
+  if (testId?.trim()) {
+    add({
+      type: 'playwright', selector: null, sourceAttribute: 'data-testid',
+      riskReasons: attributeRisk('data-testid', testId),
+      expression: `scope.getByTestId(${JSON.stringify(testId)})`,
+      locate: scope => scope.getByTestId(testId),
+    });
+  }
+
   if (role && name) {
-    const riskReasons = name === control.text?.trim() && !control.label
-      ? ['Text-based accessible names can change with copy or localization.']
-      : [];
-    add(createCandidate(
-      'playwright',
-      `scope.getByRole(${JSON.stringify(role)}, { name: ${JSON.stringify(name)}, exact: true })`,
-      null,
-      control.label ? 'accessible-name' : 'text',
-      riskReasons,
-      'role',
-      role,
-      name,
-    ));
+    add({
+      type: 'playwright', selector: null, sourceAttribute: control.label ? 'accessible-name' : 'text',
+      riskReasons: control.label ? [] : ['Text-based accessible names can change with copy or localization.'],
+      expression: `scope.getByRole(${JSON.stringify(role)}, { name: ${JSON.stringify(name)}, exact: true })`,
+      locate: scope => scope.getByRole(role, { name, exact: true }),
+    });
   }
 
   if (name && ['input', 'textarea', 'select'].includes(control.tag)) {
-    add(createCandidate(
-      'playwright',
-      `scope.getByLabel(${JSON.stringify(name)}, { exact: true })`,
-      null,
-      'label',
-      [],
-      'label',
-      undefined,
-      name,
-    ));
+    add({
+      type: 'playwright', selector: null, sourceAttribute: 'label', riskReasons: [],
+      expression: `scope.getByLabel(${JSON.stringify(name)}, { exact: true })`,
+      locate: scope => scope.getByLabel(name, { exact: true }),
+    });
+    if (control.label && !control.attributes['aria-label'] && !control.attributes['aria-labelledby']) {
+      const label = `label[normalize-space(.)=${quoteXPath(name.replace(/\s+/g, ' '))}]`;
+      const xpath = `.//${label}//${control.tag} | .//${control.tag}[@id=../${label}/@for]`;
+      addSelector('xpath', xpath, 'label', ['Label text can change with copy or localization.']);
+    }
   }
 
-  if (control.text?.trim()) {
-    const text = control.text.trim();
-    add(createCandidate(
-      'playwright',
-      `scope.getByText(${JSON.stringify(text)}, { exact: true })`,
-      null,
-      'text',
-      ['Text-based locators can change with copy or localization.'],
-      'text',
-      undefined,
-      text,
-    ));
-
-    const elementTest = control.attributes.role
-      ? `*[@role=${quoteXPath(control.attributes.role.split(/\s+/)[0] ?? '')}]`
-      : control.tag;
-    const textTest = `normalize-space(.)=${quoteXPath(text)}`;
-    const xpath = `self::${elementTest}[${textTest}] | .//${elementTest}[${textTest}]`;
-    add(createCandidate(
-      'xpath',
-      `scope.locator(${JSON.stringify(`xpath=${xpath}`)})`,
-      xpath,
-      'text',
-      ['Text-based locators can change with copy or localization.'],
-      'attribute',
-    ));
+  const placeholder = control.attributes.placeholder;
+  if (placeholder?.trim() && ['input', 'textarea'].includes(control.tag)) {
+    add({
+      type: 'playwright', selector: null, sourceAttribute: 'placeholder',
+      riskReasons: attributeRisk('placeholder', placeholder),
+      expression: `scope.getByPlaceholder(${JSON.stringify(placeholder)}, { exact: true })`,
+      locate: scope => scope.getByPlaceholder(placeholder, { exact: true }),
+    });
   }
 
   for (const attribute of candidateAttributes) {
-    const value = control.attributes[attribute]?.trim();
-    if (!value) continue;
+    const value = control.attributes[attribute];
+    if (!value?.trim()) continue;
     const riskReasons = attributeRisk(attribute, value);
-    const css = `[${attribute}=${quoteCss(value)}]`;
-    const xpath = `//*[@${attribute}=${quoteXPath(value)}]`;
-    add(createCandidate(
-      'css',
-      `scope.locator(${JSON.stringify(css)})`,
-      css,
-      attribute,
-      riskReasons,
-      'attribute',
-    ));
-    add(createCandidate(
-      'xpath',
-      `scope.locator(${JSON.stringify(`xpath=${xpath}`)})`,
-      xpath,
-      attribute,
-      riskReasons,
-      'attribute',
-    ));
+    addSelector('css', `[${attribute}=${quoteCss(value)}]`, attribute, riskReasons);
+    addSelector('xpath', `.//*[@${attribute}=${quoteXPath(value)}]`, attribute, riskReasons);
+  }
+
+  const text = control.text?.trim().replace(/\s+/g, ' ');
+  if (text) {
+    const riskReasons = ['Text-based locators can change with copy or localization.'];
+    add({
+      type: 'playwright', selector: null, sourceAttribute: 'text', riskReasons,
+      expression: `scope.getByText(${JSON.stringify(text)}, { exact: true })`,
+      locate: scope => scope.getByText(text, { exact: true }),
+    });
+    const elementTest = control.attributes.role
+      ? `*[@role=${quoteXPath(control.attributes.role)}]`
+      : control.tag;
+    addSelector('xpath', `descendant-or-self::${elementTest}[normalize-space(.)=${quoteXPath(text)}]`, 'text', riskReasons);
   }
 
   const attributeRisks = Object.entries(control.attributes)
@@ -219,5 +186,5 @@ export function generateLocatorCandidates(control: Control) {
       return reasons.length ? [{ attribute, value, reasons }] : [];
     });
 
-  return { role: role ?? null, candidates, attributeRisks };
+  return { role: role ?? null, name: name ?? null, candidates, attributeRisks };
 }

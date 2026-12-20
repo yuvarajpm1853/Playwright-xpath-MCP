@@ -28,6 +28,7 @@ test('launches the configured workspace server, discovers and invokes its status
       'inspect_scoped_dom',
       'validate_locator',
       'generate_locators',
+      'suggest_locator_repair',
       'disconnect_browser',
     ]);
     assert.match(tools[0]?.description ?? '', /does not connect to or inspect a browser/);
@@ -35,7 +36,7 @@ test('launches the configured workspace server, discovers and invokes its status
     const result = await client.callTool({ name: 'get_project_status', arguments: {} });
     assert.equal(result.isError, undefined);
     assert.deepEqual(result.structuredContent, {
-      phase: '3',
+      phase: '4',
       status: 'ready',
       implemented: [
         'MCP stdio transport',
@@ -46,9 +47,18 @@ test('launches the configured workspace server, discovers and invokes its status
         'XPath and CSS locator validation',
         'Playwright, CSS and XPath locator candidate generation',
         'Candidate uniqueness checks and heuristic dynamic-attribute warnings',
+        'XPath-first POM recommendations and opt-in Playwright built-in locators',
+        'Scoped locator diagnosis and read-only repair suggestions',
       ],
       pending: [],
     });
+
+    const unselected = await client.callTool({
+      name: 'suggest_locator_repair',
+      arguments: { scope: '#dialog', selector: '#old', selectorType: 'css' },
+    });
+    assert.equal(unselected.isError, true);
+    assert.match(unselected.content[0]?.type === 'text' ? unselected.content[0].text : '', /No browser tab is selected/);
   } finally {
     await client.close();
   }
